@@ -564,7 +564,9 @@ class Recommender:
         srcs = [int(s) for s in ctx["best_src"][i] if s >= 0]
         if srcs:
             names = [F.titles[s] for s in srcs]
-            label = "the anime you picked" if p.mode in ("more_like", "combined") else "your favourites"
+            strong = any(m.weights.get(int(F.ids[s_]), 0) >= 0.5 for s_ in srcs)
+            label = ("the anime you picked" if p.mode in ("more_like", "combined") else
+                     "your favourites" if strong else "titles in your library")
             if len(names) >= 3:
                 reasons.append(f"Similar to {len(names)} of {label}: {', '.join(names)}")
             else:
