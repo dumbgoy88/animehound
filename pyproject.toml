@@ -1,0 +1,37 @@
+[project]
+name = "animehound"
+version = "0.1.0"
+description = "Anime library management, safe organization and discovery engine"
+requires-python = ">=3.14"
+dependencies = [
+    "anitopy>=2.1.1",
+    "httpx>=0.29.0",
+    "platformdirs>=4.14.9",
+    "pydantic>=2",
+    "pyside6-essentials>=6.12.1",
+    "rapidfuzz>=3.14.7",
+    "textual>=8.2.8",
+    "tomli-w>=1.2.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "respx>=0.23.1",
+]
+
+[project.scripts]
+animehound = "animehound.cli.main:main"
+animehound-tui = "animehound.tui.app:main"
+animehound-gui = "animehound.gui.app:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+markers = ["network: requires network access (deselected by default)", "slow: slow tests"]
+addopts = "-m 'not network'"

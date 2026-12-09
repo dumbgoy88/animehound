@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+.coverage
+htmlcov/
+# never commit personal data / secrets
+*.sqlite3
+*.db
+secrets.toml
+credentials*.json
+.env
