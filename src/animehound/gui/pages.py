@@ -810,21 +810,29 @@ class OrganizePage(Page):
 
     def _trees(self, items, dest):
         def fill(tree: QTreeWidget, paths, root_label):
+            # folders show "(N files)"; folders start collapsed so even huge plans stay readable
+            tree.setUpdatesEnabled(False)
             tree.clear()
             root = QTreeWidgetItem([root_label])
             tree.addTopLevelItem(root)
-            nodes = {}
-            for p in sorted(paths)[:3000]:
+            nodes: dict = {}
+            counts: dict = {}
+            for p in sorted(paths)[:50000]:
                 parent = root
                 acc = ""
-                for part in p.split("/"):
+                parts = p.split("/")
+                for k, part in enumerate(parts):
                     acc += "/" + part
+                    if k < len(parts) - 1:
+                        counts[acc] = counts.get(acc, 0) + 1
                     if acc not in nodes:
                         nodes[acc] = QTreeWidgetItem(parent, [part])
                     parent = nodes[acc]
+            for acc, n in counts.items():
+                nodes[acc].setText(0, f"{acc.rsplit('/', 1)[-1]}/   ({n} files)")
+            root.setText(0, f"{root_label}   ({len(counts)} folders, {len(paths)} files)")
             root.setExpanded(True)
-            for i in range(min(root.childCount(), 30)):
-                root.child(i).setExpanded(True)
+            tree.setUpdatesEnabled(True)
         srcs = [it["source_path"] for it in items if it["status"] not in ("rejected",)]
         common = os.path.commonpath(srcs) if srcs else "/"
         fill(self.before, [os.path.relpath(s, common) for s in srcs], common)

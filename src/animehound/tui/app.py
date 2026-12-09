@@ -791,7 +791,7 @@ class OrganizePane(ListPane):
         yield Static("", id="org-summary")
         with Horizontal():
             yield DataTable(cursor_type="row", zebra_stripes=True)
-            yield VerticalScroll(Static("", id="org-tree"), id="side")
+            yield VerticalScroll(Static("", id="org-item"), Static("", id="org-tree"), id="side")
 
     def on_mount(self) -> None:
         core = self.app.core
@@ -847,23 +847,42 @@ class OrganizePane(ListPane):
             rel = os.path.relpath(i["dest_path"], dest) if i["dest_path"] else "-"
             t.add_row(i["operation"], Text(i["status"], style=colors.get(i["status"], "")),
                       os.path.basename(i["source_path"])[:50], rel[:60], notes[:60], key=str(i["id"]))
-            node = tree
-            for part in rel.split("/")[:-1]:
-                node = node.setdefault(part + "/", {})
-            node.setdefault(os.path.basename(rel), None)
+            if i["dest_path"] and i["status"] not in ("rejected", "blocked", "skipped", "rolled_back"):
+                node = tree
+                for part in rel.split("/")[:-1]:
+                    node = node.setdefault(part, {"__files__": 0, "__approved__": 0})
+                    node["__files__"] += 1
+                    node["__approved__"] += i["status"] in ("approved", "done")
 
         self.restore_cursor(saved)
 
-        def render(node, depth=0, out=None, limit=400):
+        def render(node, depth=0, out=None):
+            # one line per folder with file counts, so the whole plan fits
             out = out if out is not None else []
-            for k in sorted(node):
-                if len(out) > limit:
-                    break
-                out.append("  " * depth + k)
-                if isinstance(node[k], dict):
-                    render(node[k], depth + 1, out, limit)
+            for k in sorted(x for x in node if not x.startswith("__")):
+                sub = node[k]
+                ok = sub["__approved__"]
+                tag = f"[{MINT}]{ok}✓[/]" if ok == sub["__files__"] else (f"{ok}✓ " if ok else "")
+                out.append(f"{'  ' * depth}{k}/  [dim]{sub['__files__']} files[/dim] {tag}")
+                render(sub, depth + 1, out)
             return out
-        self.query_one("#org-tree", Static).update(f"[b {LAV}]After:[/] {dest}/\n" + "\n".join(render(tree)))
+        lines = render(tree)
+        self.query_one("#org-tree", Static).update(
+            f"[b {LAV}]After:[/] {dest}/  [dim]({len(lines)} folders; ✓ = approved)[/dim]\n" + "\n".join(lines))
+
+    @on(DataTable.RowHighlighted)
+    def _item_detail(self, e: DataTable.RowHighlighted) -> None:
+        if not e.row_key or not self.plan_id:
+            return
+        it = self.app.core.db.one("SELECT i.*, a.title FROM plan_items i LEFT JOIN anime a ON a.id=i.anime_id "
+                                  "WHERE i.id=?", (int(e.row_key.value),))
+        if not it:
+            return
+        notes = json.loads(it["warnings"] or "[]") + ([it["conflict"]] if it["conflict"] else [])
+        self.query_one("#org-item", Static).update(
+            f"[b {PINK}]{it['title'] or '?'}[/]  {it['operation']} · {it['status']} · {human(it['size'])}\n"
+            f"[dim]from[/dim] {it['source_path']}\n[dim]to  [/dim] {it['dest_path'] or '-'}"
+            + (f"\n[yellow]{'; '.join(notes)}[/]" if notes else "") + "\n")
 
     def action_approve_safe(self) -> None:
         if self.plan_id:
