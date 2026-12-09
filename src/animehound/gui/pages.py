@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
 
 from .common import (pop_label, LAV, MINT, MUTED, PEACH, PINK, DictTableModel, TableView, add_shortcut, button, confirm,
                      header, human, run_bg)
+from .downloads import GetDialog
 
 STATUS_COLORS = {"anime": MINT, "probable": PEACH, "uncertain": "#f0d070", "non_anime": "#888899",
                  "ignored": "#666677", "approved": MINT, "done": MINT, "blocked": "#e57373", "failed": "#e57373",
@@ -285,7 +286,8 @@ class LibraryPage(Page):
         from ..library import EntryFilter  # noqa: F401
         lay = QVBoxLayout(self)
         lay.addWidget(header("Library", "Space/ctrl/shift to multi-select · 1–9,0 rate · F favourite · W completed · "
-                                        "P plan · D dropped · T tag · E / double-click episodes · O open folder · ctrl+P play next"))
+                                        "P plan · D dropped · Shift+D download · T tag · E / double-click episodes · "
+                                        "O open folder · ctrl+P play next"))
         bar = QHBoxLayout()
         self.search = QLineEdit()
         self.search.setPlaceholderText("Fuzzy search titles (any language)…")
@@ -348,6 +350,7 @@ class LibraryPage(Page):
         add_shortcut(self, "W", lambda: self.set_status("completed"))
         add_shortcut(self, "P", lambda: self.set_status("plan_to_watch"))
         add_shortcut(self, "D", lambda: self.set_status("dropped"))
+        add_shortcut(self, "Shift+D", self.download)
         add_shortcut(self, "T", lambda: self.tag(1))
         add_shortcut(self, "Shift+T", lambda: self.tag(-1))
         add_shortcut(self, "O", self.open_folder)
@@ -468,11 +471,17 @@ class LibraryPage(Page):
             EpisodeDialog(self, self.core, r["id"], r["title"]).exec()
             self.reload()
 
+    def download(self) -> None:
+        row = self.table.current_row()
+        if row:
+            GetDialog(self, self.core, row["id"], row["title"]).exec()
+
     def context_menu(self, pos) -> None:
         m = QMenu(self)
         m.addAction("Episodes…", self.episodes)
         m.addAction("Play next episode", self.play)
         m.addAction("Open folder", self.open_folder)
+        m.addAction("Download…", self.download)
         m.addSeparator()
         rm = m.addMenu("Rate")
         for v in (10, 9, 8, 7, 6, 5, 4, 3, 2, 1):
@@ -964,7 +973,7 @@ class RecommendPage(Page):
         lay = QVBoxLayout(self)
         lay.addWidget(header("Recommendations", "Rapid review: Y accept · N reject · W watchlist · S skip · H hide franchise"
                                                 " · M more like this · L less like this · X not anime · V already watched"
-                                                " · O open page · ctrl+Z undo. Scores are heuristic, not probabilities."))
+                                                " · O open page · D download · ctrl+Z undo. Scores are heuristic, not probabilities."))
         f = QHBoxLayout()
         self.mode = QComboBox()
         self.mode.addItems(["general", "hidden_gems", "retro", "obscure_ova", "deep_cuts", "staff", "mood",
@@ -1007,6 +1016,7 @@ class RecommendPage(Page):
         bar.addWidget(self.only_pending)
         for t, s in (("Accept", "accepted"), ("Reject", "rejected"), ("Watchlist", "watchlist"), ("Skip", "skipped")):
             bar.addWidget(button(t, lambda s=s: self.decide(s)))
+        bar.addWidget(button("Download…", self.download))
         bar.addWidget(button("Name session…", self.name_run))
         lay.addLayout(bar)
         self.note = QLabel()
@@ -1035,6 +1045,7 @@ class RecommendPage(Page):
         for k, s in keys.items():
             add_shortcut(self, k, lambda s=s: self.decide(s))
         add_shortcut(self, "O", self.open_page)
+        add_shortcut(self, "D", self.download)
         add_shortcut(self, "Ctrl+Z", self.undo)
         win.art.updated.connect(lambda: self.table.viewport().update())
 
@@ -1160,6 +1171,22 @@ class RecommendPage(Page):
         nxt = min(cur_row + (0 if self.only_pending.isChecked() else 1), self.table.proxy.rowCount() - 1)
         if nxt >= 0:
             self.table.selectRow(nxt)
+
+    def download(self) -> None:
+        from ..recommend.engine import decide
+
+        row, run_id = self.table.current_row(), self.run_id
+        if not row or run_id is None:
+            return
+        anime_id = row["anime_id"]
+
+        def sent():
+            db = self.core.db
+            if db.scalar("SELECT status FROM rec_items WHERE run_id=? AND anime_id=?", (run_id, anime_id)) == "pending":
+                decide(db, run_id, anime_id, "accepted")
+            self.reload()
+
+        GetDialog(self, self.core, anime_id, row["title"], on_sent=sent).exec()
 
     def undo(self):
         from ..recommend.engine import undo_decision
