@@ -23,10 +23,13 @@ from textual.widgets import (Button, DataTable, Footer, Header, Input, Label, Ma
 
 from ..core import App as Core
 
-try:  # optional terminal graphics (Kitty TGP / Sixel / unicode half-cells fallback)
-    from textual_image.widget import Image as CoverImage
-except Exception:  # pragma: no cover - optional dependency
-    CoverImage = None
+CoverImage = None
+if os.environ.get("ANIMEHOUND_TUI_TEXT_ONLY") != "1":
+    try:  # optional terminal graphics (Kitty TGP / Sixel / unicode half-cells fallback)
+        from textual_image import renderable as _probe  # noqa: F401 - probe terminal before App starts
+        from textual_image.widget import Image as CoverImage
+    except Exception:  # pragma: no cover - optional dependency
+        CoverImage = None
 
 PINK, MINT, LAV, PEACH = "#f4a7c3", "#a8e6cf", "#c3b1e1", "#ffd3b6"
 MASCOT = "  ∩＿∩\n (･ω･ ) woof\n ┃  ┃🦴"
@@ -971,6 +974,30 @@ class AnimeHoundTUI(App):
         self.query_one(Dashboard).refresh_stats(self.core)
         if not self.core.catalog_ready():
             self.log_line("[yellow]Catalog is empty — press C to download & import the offline anime database.[/]")
+
+    def push_screen(self, screen, callback=None, wait_for_dismiss=False):
+        """Kitty image placements draw above modals: clear covers first and
+        restore them when the dialog closes (pattern from manga_maintainer)."""
+        if CoverImage is not None and isinstance(screen, ModalScreen):
+            saved = []
+            for w in self.query(".cover"):
+                saved.append((w, getattr(w, "image", None)))
+                try:
+                    w.image = None
+                except Exception:
+                    pass
+
+            def restore(result, _cb=callback):
+                for w, img in saved:
+                    try:
+                        if w.is_mounted:
+                            w.image = img
+                    except Exception:
+                        pass
+                if _cb:
+                    _cb(result)
+            return super().push_screen(screen, restore, wait_for_dismiss=wait_for_dismiss)
+        return super().push_screen(screen, callback, wait_for_dismiss=wait_for_dismiss)
 
     def log_line(self, msg: str) -> None:
         self.query_one("#log", RichLog).write(msg)

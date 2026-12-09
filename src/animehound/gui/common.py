@@ -269,26 +269,22 @@ class _ArtSignals(QObject):
 
 
 class _ArtJob(QRunnable):
-    def __init__(self, url: str, path: str, sig: _ArtSignals):
+    def __init__(self, cache_dir, url: str, sig: _ArtSignals):
         super().__init__()
-        self.url, self.path, self.sig = url, path, sig
+        self.cache_dir, self.url, self.sig = cache_dir, url, sig
 
     def run(self) -> None:
-        import httpx
+        from ..library.artwork import cached_cover
         try:
-            r = httpx.get(self.url, timeout=15, follow_redirects=True,
-                          headers={"User-Agent": "AnimeHound/0.1 (personal library manager)"})
-            if r.status_code == 200 and r.headers.get("content-type", "").startswith("image/") and len(r.content) < 3_000_000:
-                tmp = self.path + ".part"
-                with open(tmp, "wb") as fh:
-                    fh.write(r.content)
-                os.replace(tmp, self.path)
+            if cached_cover(self.cache_dir, self.url, fetch=True):
                 self.sig.loaded.emit(self.url)
         except Exception:
             pass
 
 
 class Artwork(QObject):
+    """Lazy cover loader: Qt asks only for visible rows; downloads go through the
+    hardened shared cache (library/artwork.py) on a small thread pool."""
     updated = Signal()
 
     def __init__(self, cache_dir, enabled: bool = True):
@@ -299,7 +295,7 @@ class Artwork(QObject):
         self.mem: dict[str, QPixmap] = {}
         self.pending: set[str] = set()
         self.pool = QThreadPool()
-        self.pool.setMaxThreadCount(4)
+        self.pool.setMaxThreadCount(2)
         self.sig = _ArtSignals()
         self.sig.loaded.connect(self._loaded)
         self._timer = QTimer(self)
@@ -307,27 +303,27 @@ class Artwork(QObject):
         self._timer.setInterval(150)
         self._timer.timeout.connect(self.updated.emit)
 
-    def _path(self, url: str) -> str:
-        return os.path.join(self.dir, hashlib.sha1(url.encode()).hexdigest() + ".img")
-
     def get(self, url: str | None, size: QSize) -> QPixmap | None:
         if not url:
             return None
         key = f"{url}@{size.width()}"
         if key in self.mem:
             return self.mem[key]
-        p = self._path(url)
-        if os.path.exists(p):
-            pm = QPixmap(p)
+        if url in self.pending:
+            return None
+        from ..library.artwork import cover_cache
+        p = cover_cache(self.dir).cached_path(url)
+        if p is not None:
+            pm = QPixmap(str(p))
             if not pm.isNull():
                 pm = pm.scaled(size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
                 if len(self.mem) > 2000:
                     self.mem.clear()
                 self.mem[key] = pm
                 return pm
-        if self.enabled and url not in self.pending and url.startswith("https://"):
+        if self.enabled and url.startswith("https://"):
             self.pending.add(url)
-            self.pool.start(_ArtJob(url, p, self.sig))
+            self.pool.start(_ArtJob(self.dir, url, self.sig))
         return None
 
     def _loaded(self, url: str) -> None:
