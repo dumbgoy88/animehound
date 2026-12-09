@@ -1,0 +1,987 @@
+"""AnimeHound TUI (Textual). Keyboard-first; works in any terminal.
+
+Global keys: 1-7 switch screens, ? help, q quit. Lists use j/k, g/G,
+space to select, and act on the selection (or the cursor row when nothing
+is selected).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import webbrowser
+from typing import Iterable
+
+from rich.text import Text
+from textual import on, work
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen
+from textual.widgets import (Button, DataTable, Footer, Header, Input, Label, Markdown, RichLog, Select,
+                             Static, TabbedContent, TabPane)
+
+from ..core import App as Core
+
+PINK, MINT, LAV, PEACH = "#f4a7c3", "#a8e6cf", "#c3b1e1", "#ffd3b6"
+MASCOT = "  ∩＿∩\n (･ω･ ) woof\n ┃  ┃🦴"
+
+CSS = f"""
+Screen {{ background: #1b1b24; }}
+DataTable {{ height: 1fr; }}
+DataTable > .datatable--cursor {{ background: #3b3150; }}
+#detail {{ width: 46%; border-left: tall {LAV}; padding: 0 1; }}
+#side {{ width: 46%; border-left: tall {LAV}; padding: 0 1; }}
+.bar {{ height: auto; padding: 0 1; }}
+.bar Input {{ width: 1fr; }}
+.bar Select {{ width: 24; }}
+.title {{ color: {PINK}; text-style: bold; }}
+.muted {{ color: #8a8aa0; }}
+#mascot {{ color: {PEACH}; }}
+ModalScreen {{ align: center middle; }}
+.modal {{ width: 80; height: auto; max-height: 90%; border: round {PINK}; background: #24243a; padding: 1 2; }}
+Button {{ margin: 0 1; }}
+"""
+
+HELP = """
+# AnimeHound keys
+
+**Global**: `1` Dashboard · `2` Library · `3` Review · `4` Organize · `5` Discover · `6` Duplicates · `7` History · `?` help · `q` quit
+
+**Lists**: `j/k` move · `g/G` top/bottom · `space` select · `ctrl+a` select all visible · `/` search · `esc` clear selection
+
+**Library**: `1-9`,`0` rate (0 = 10) · `-` clear rating · `f` favourite · `w` completed · `p` plan to watch · `d` dropped
+`t` tag selection · `T` negative tag · `x` exclude from training · `enter` details · `o` open folder · `P` play next episode
+
+**Review**: `a` accept verdict · `n` not anime · `i` ignore · `c` change match · `e` exclusion rule for directory
+
+**Organize**: `n` new plan · `A` approve safe (hardlink/reflink/symlink) · `a` approve selected · `r` reject selected
+`ctrl+x` apply approved (asks to confirm) · `u` rollback this plan
+
+**Discover (rapid review)**: `enter`/`R` run · `y` accept · `n` reject · `w` watchlist · `s` skip · `h` hide franchise
+`m` more like this · `l` less like this · `x` not anime · `v` already watched · `o` open MyAnimeList page · `u` undo
+
+Scores are heuristic match scores, not probabilities.
+"""
+
+
+def human(n) -> str:
+    n = float(n or 0)
+    for u in ("B", "K", "M", "G", "T"):
+        if n < 1024:
+            return f"{n:.0f}{u}" if u == "B" else f"{n:.1f}{u}"
+        n /= 1024
+    return f"{n:.1f}P"
+
+
+# ---------------------------------------------------------------- modals
+
+class Confirm(ModalScreen[bool]):
+    BINDINGS = [("y", "yes", "Yes"), ("n,escape", "no", "No")]
+
+    def __init__(self, msg: str):
+        super().__init__()
+        self.msg = msg
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="modal"):
+            yield Static(self.msg)
+            with Horizontal():
+                yield Button("Yes (y)", id="yes", variant="error")
+                yield Button("No (n)", id="no", variant="primary")
+
+    def action_yes(self) -> None:
+        self.dismiss(True)
+
+    def action_no(self) -> None:
+        self.dismiss(False)
+
+    @on(Button.Pressed)
+    def pressed(self, e: Button.Pressed) -> None:
+        self.dismiss(e.button.id == "yes")
+
+
+class Prompt(ModalScreen[str | None]):
+    BINDINGS = [("escape", "cancel", "Cancel")]
+
+    def __init__(self, label: str, value: str = "", suggestions: Iterable[str] = ()):
+        super().__init__()
+        self.label, self.value, self.sugg = label, value, list(suggestions)
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="modal"):
+            yield Label(self.label)
+            yield Input(value=self.value, id="inp")
+            if self.sugg:
+                yield Static("[dim]" + " · ".join(self.sugg[:40]) + "[/dim]")
+
+    def on_mount(self) -> None:
+        self.query_one(Input).focus()
+
+    @on(Input.Submitted)
+    def done(self, e: Input.Submitted) -> None:
+        self.dismiss(e.value.strip() or None)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class CatalogPicker(ModalScreen[int | None]):
+    """Search the catalog to correct a match."""
+    BINDINGS = [("escape", "cancel", "Cancel")]
+
+    def __init__(self, core: Core, query: str):
+        super().__init__()
+        self.core, self.q = core, query
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="modal"):
+            yield Label("Search catalog (enter to search, select a row with enter)")
+            yield Input(value=self.q, id="q")
+            yield DataTable(id="res", cursor_type="row")
+
+    def on_mount(self) -> None:
+        t = self.query_one(DataTable)
+        t.add_columns("id", "title", "year", "format", "score")
+        self.search(self.q)
+        self.query_one(Input).focus()
+
+    def search(self, q: str) -> None:
+        t = self.query_one(DataTable)
+        t.clear()
+        for r in self.core.library.search_catalog(q, limit=25):
+            t.add_row(str(r["id"]), r["title"], str(r["year"] or ""), r["format"] or "", f"{r['score']:.2f}",
+                      key=str(r["id"]))
+
+    @on(Input.Submitted)
+    def submitted(self, e: Input.Submitted) -> None:
+        self.search(e.value)
+        self.query_one(DataTable).focus()
+
+    @on(DataTable.RowSelected)
+    def chosen(self, e: DataTable.RowSelected) -> None:
+        self.dismiss(int(e.row_key.value))
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class HelpScreen(ModalScreen):
+    BINDINGS = [("escape,question_mark,q", "app.pop_screen", "Close")]
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(classes="modal"):
+            yield Markdown(HELP)
+
+
+# ---------------------------------------------------------------- base list
+
+class ListPane(Vertical):
+    """DataTable with multi-selection helpers."""
+    BINDINGS = [
+        Binding("j", "down", show=False), Binding("k", "up", show=False),
+        Binding("g", "top", show=False), Binding("G", "bottom", show=False),
+        Binding("space", "toggle", "Select"), Binding("ctrl+a", "select_all", "Select all", show=False),
+        Binding("escape", "clear_sel", show=False),
+    ]
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.selected: set[str] = set()
+
+    @property
+    def table(self) -> DataTable:
+        return self.query_one(DataTable)
+
+    def action_down(self) -> None:
+        self.table.action_cursor_down()
+
+    def action_up(self) -> None:
+        self.table.action_cursor_up()
+
+    def action_top(self) -> None:
+        self.table.move_cursor(row=0)
+
+    def action_bottom(self) -> None:
+        self.table.move_cursor(row=max(0, self.table.row_count - 1))
+
+    def cursor_key(self) -> str | None:
+        t = self.table
+        if t.row_count == 0:
+            return None
+        try:
+            return t.coordinate_to_cell_key(t.cursor_coordinate).row_key.value
+        except Exception:
+            return None
+
+    def targets(self) -> list[str]:
+        if self.selected:
+            return list(self.selected)
+        k = self.cursor_key()
+        return [k] if k else []
+
+    def _mark(self, key: str) -> None:
+        t = self.table
+        try:
+            idx = t.get_row_index(key)
+        except Exception:
+            return
+        first = t.get_cell_at((idx, 0))
+        plain = str(first).lstrip("● ")
+        t.update_cell_at((idx, 0), Text(("● " if key in self.selected else "") + plain,
+                                        style=PINK if key in self.selected else ""))
+
+    def action_toggle(self) -> None:
+        k = self.cursor_key()
+        if k is None:
+            return
+        self.selected.symmetric_difference_update({k})
+        self._mark(k)
+        self.table.action_cursor_down()
+
+    def action_select_all(self) -> None:
+        for rk in list(self.table.rows):
+            self.selected.add(rk.value)
+            self._mark(rk.value)
+
+    def action_clear_sel(self) -> None:
+        old = list(self.selected)
+        self.selected.clear()
+        for k in old:
+            self._mark(k)
+
+    def after_bulk(self) -> None:
+        self.action_clear_sel()
+
+
+# ---------------------------------------------------------------- panes
+
+class Dashboard(VerticalScroll):
+    def compose(self) -> ComposeResult:
+        yield Static(MASCOT, id="mascot")
+        yield Static("", id="stats")
+        yield Static("[b]Quick start[/b]\n"
+                     "  [b]S[/b] scan all roots   [b]C[/b] update catalog   [b]2[/b] library   [b]3[/b] review   "
+                     "[b]4[/b] organize   [b]5[/b] discover\n"
+                     "  Add roots / settings with the CLI: [i]animehound setup[/i]", classes="muted")
+        yield RichLog(id="log", markup=True, wrap=True, max_lines=500)
+
+    def refresh_stats(self, core: Core) -> None:
+        s = core.library.stats()
+        roots = core.scanner().roots()
+        lines = [f"[b {PINK}]AnimeHound[/] — catalog {s['catalog']:,} anime · "
+                 f"{s['library_anime']} in your library · {s['rated']} rated",
+                 f"releases: {s['releases']} " + " ".join(f"{k}={v}" for k, v in sorted(s['by_class'].items())),
+                 f"needs review: [b]{s['review_pending']}[/b] · unavailable: {s['unavailable']} · "
+                 f"pending plans: {s['plans_pending']}",
+                 "roots: " + (", ".join(f"{r['path']} ({r['kind']})" for r in roots) or "[yellow]none — run animehound setup[/]")]
+        self.query_one("#stats", Static).update("\n".join(lines))
+
+
+class LibraryPane(ListPane):
+    BINDINGS = ListPane.BINDINGS + [
+        *[Binding(str(d), f"rate({10 if d == 0 else d})", show=False) for d in range(10)],
+        Binding("minus", "rate(-1)", show=False), Binding("f", "fav", "Fav"), Binding("w", "status('completed')", "Done"),
+        Binding("p", "status('plan_to_watch')", "Plan"), Binding("d", "status('dropped')", "Drop"),
+        Binding("t", "tag(1)", "Tag"), Binding("T", "tag(-1)", show=False), Binding("x", "exclude", show=False),
+        Binding("slash", "search", "Search"), Binding("o", "open", "Folder"), Binding("P", "play", "Play"),
+        Binding("r", "reload", show=False),
+    ]
+
+    def compose(self) -> ComposeResult:
+        with Horizontal(classes="bar"):
+            yield Input(placeholder="fuzzy search (/)", id="lib-search")
+            yield Select([("all", "all"), ("unwatched", "unwatched"), ("completed", "completed"),
+                          ("watching", "watching"), ("plan", "plan_to_watch"), ("dropped", "dropped")],
+                         value="all", id="lib-status", allow_blank=False)
+            yield Select([("title", "title"), ("year", "year"), ("rating", "rating"), ("added", "added")],
+                         value="title", id="lib-sort", allow_blank=False)
+        with Horizontal():
+            yield DataTable(cursor_type="row", zebra_stripes=True)
+            yield VerticalScroll(Static("", id="lib-detail"), id="detail")
+
+    def on_mount(self) -> None:
+        self.table.add_columns("title", "year", "fmt", "eps", "status", "★", "rating", "tags")
+        self.reload()
+
+    def reload(self) -> None:
+        from ..library import EntryFilter
+        core: Core = self.app.core
+        text = self.query_one("#lib-search", Input).value or None
+        st = self.query_one("#lib-status", Select).value
+        sort = self.query_one("#lib-sort", Select).value
+        rows = core.library.entries(EntryFilter(text=text, status=None if st == "all" else st, sort=sort))
+        if text and not rows:
+            # fuzzy fallback via catalog matcher, limited to library entries
+            ids = {r["id"] for r in core.library.search_catalog(text, 40)}
+            rows = [r for r in core.library.entries(EntryFilter(sort=sort)) if r["id"] in ids]
+        tags = {}
+        for r in core.db.query("SELECT u.anime_id, group_concat(CASE WHEN u.polarity<0 THEN '-' ELSE '' END || t.name, ', ') "
+                               "FROM user_tags u JOIN tags t ON t.id=u.tag_id GROUP BY 1"):
+            tags[r[0]] = r[1]
+        t = self.table
+        cur = self.cursor_key()
+        t.clear()
+        for r in rows:
+            k = str(r["id"])
+            t.add_row(Text(("● " if k in self.selected else "") + r["title"], style=PINK if k in self.selected else ""),
+                      str(r["year"] or ""), r["format"] or "", str(r["episodes"] or ""), r["status"] or "",
+                      "★" if r["favorite"] else "", f"{r['rating']:g}" if r["rating"] is not None else "",
+                      tags.get(r["id"], ""), key=k)
+        if cur:
+            try:
+                t.move_cursor(row=t.get_row_index(cur))
+            except Exception:
+                pass
+        self.app.sub_title = f"{len(rows)} library entries"
+
+    action_reload = reload
+
+    @on(Input.Changed, "#lib-search")
+    def _search(self) -> None:
+        self.reload()
+
+    @on(Select.Changed)
+    def _sel(self) -> None:
+        self.reload()
+
+    def action_search(self) -> None:
+        self.query_one("#lib-search", Input).focus()
+
+    @on(DataTable.RowHighlighted)
+    def show_detail(self, e: DataTable.RowHighlighted) -> None:
+        if e.row_key is None or e.row_key.value is None:
+            return
+        d = self.app.core.library.details(int(e.row_key.value))
+        if not d:
+            return
+        u = d["user"]
+        md = [f"[b {PINK}]{d['title']}[/]", f"{d.get('title_english') or ''}  {d.get('title_japanese') or ''}",
+              f"{d['format']} · {d['year'] or '?'} · {d['episodes'] or '?'} eps · score {d['score'] or '-'}",
+              f"studios: {', '.join(d['studios']) or '-'}",
+              f"your rating: {u.get('rating', '-')} · status: {u.get('status') or '-'} · fav: {'yes' if u.get('favorite') else 'no'}",
+              "", "[b]personal tags[/b]: " + (", ".join(("-" if t['polarity'] < 0 else "") + t["name"] +
+                                                        ("?" if not t["confirmed"] else "") for t in d["personal_tags"]) or "-"),
+              "[b]provider tags[/b]: " + ", ".join(d["provider_tags"][:20]), ""]
+        if d.get("synopsis"):
+            md += [d["synopsis"][:800], ""]
+        md.append("[b]releases[/b]")
+        for r in d["releases"]:
+            md.append(f"  {r['status']:<11} {human(r['total_size']):>7}  {r['path']}")
+        if d["related"]:
+            md.append("[b]related[/b]: " + ", ".join(f"{x['title']} ({x['year'] or '?'})" + (" ✓" if x['owned'] else "")
+                                                     for x in d["related"][:12]))
+        from ..library.collection import completeness
+        c = completeness(self.app.core.db, d["id"])
+        if c and c.get("expected"):
+            miss = c["missing"] or c["possibly_missing"]
+            md.append(f"[b]episodes[/b]: {c['present']}/{c['expected']}" +
+                      (f" — {'missing' if c['confident'] else 'possibly missing'}: {', '.join(str(int(m)) for m in miss[:15])}" if miss else " ✓"))
+        self.query_one("#lib-detail", Static).update("\n".join(md))
+
+    def _ids(self) -> list[int]:
+        return [int(k) for k in self.targets()]
+
+    def action_rate(self, v: int) -> None:
+        ids = self._ids()
+        self.app.core.library.set_rating(ids, None if v < 0 else float(v))
+        self.app.notify(f"rated {len(ids)} → {v if v >= 0 else 'cleared'}")
+        self.after_bulk()
+        self.reload()
+
+    def action_fav(self) -> None:
+        ids = self._ids()
+        cur = self.app.core.db.scalar("SELECT favorite FROM user_anime WHERE anime_id=?", (ids[0],)) if ids else 0
+        self.app.core.library.set_favorite(ids, not cur)
+        self.after_bulk()
+        self.reload()
+
+    def action_status(self, st: str) -> None:
+        ids = self._ids()
+        self.app.core.library.set_status(ids, st)
+        self.app.notify(f"{len(ids)} → {st}")
+        self.after_bulk()
+        self.reload()
+
+    def action_exclude(self) -> None:
+        ids = self._ids()
+        self.app.core.library.set_exclude_training(ids, True)
+        self.app.notify(f"{len(ids)} excluded from recommendation training")
+
+    def action_tag(self, polarity: int) -> None:
+        ids = self._ids()
+        lib = self.app.core.library
+        lib.ensure_starter_tags()
+        names = [t["name"] for t in lib.tags("personal")]
+
+        def done(v: str | None) -> None:
+            if not v:
+                return
+            for name in [x.strip() for x in v.split(",") if x.strip()]:
+                tid = lib.create_tag(name)
+                lib.tag(ids, tid, polarity)
+            self.app.notify(f"tagged {len(ids)}")
+            self.after_bulk()
+            self.reload()
+        self.app.push_screen(Prompt(("Negative tag" if polarity < 0 else "Tag") + f" for {len(ids)} anime "
+                                    "(comma-separated; new tags are created)", suggestions=names), done)
+
+    def action_open(self) -> None:
+        k = self.cursor_key()
+        if not k:
+            return
+        r = self.app.core.db.one("SELECT path, is_dir FROM release_effective WHERE eff_anime_id=? AND status='present' "
+                                 "LIMIT 1", (int(k),))
+        if r:
+            from ..library.media import open_folder
+            open_folder(r["path"] if r["is_dir"] else os.path.dirname(r["path"]))
+
+    def action_play(self) -> None:
+        k = self.cursor_key()
+        if not k:
+            return
+        from ..library.media import PlayerSession, mark_watched_by_path, next_unwatched
+        core = self.app.core
+        f = next_unwatched(core.db, int(k))
+        if not f:
+            self.app.notify("no playable unwatched episode", severity="warning")
+            return
+        try:
+            PlayerSession(core.settings, on_watched=lambda p: mark_watched_by_path(core.db, p)).play([f["path"]])
+            self.app.notify(f"playing episode {f['episode'] or '?'}")
+        except (OSError, ValueError) as e:
+            self.app.notify(str(e), severity="error")
+
+
+class ReviewPane(ListPane):
+    BINDINGS = ListPane.BINDINGS + [
+        Binding("a", "accept", "Accept"), Binding("n", "non_anime", "Not anime"), Binding("i", "ignore", "Ignore"),
+        Binding("c", "change", "Change match"), Binding("e", "rule", "Exclude dir"), Binding("v", "toggle_all", "All/queue"),
+    ]
+    show_all = False
+
+    def compose(self) -> ComposeResult:
+        with Horizontal():
+            yield DataTable(cursor_type="row", zebra_stripes=True)
+            yield VerticalScroll(Static("", id="rv-detail"), id="detail")
+
+    def on_mount(self) -> None:
+        self.table.add_columns("release", "class", "conf", "match", "year")
+        self.reload()
+
+    def reload(self) -> None:
+        lib = self.app.core.library
+        rows = lib.review_queue(states=() if self.show_all else ("needs_review", "pending"),
+                                classes=None if self.show_all else ["probable", "uncertain"])
+        self.rows = {str(r["id"]): r for r in rows}
+        t = self.table
+        t.clear()
+        colors = {"anime": MINT, "probable": PEACH, "uncertain": "yellow", "non_anime": "#888888", "ignored": "#666666"}
+        for r in rows:
+            t.add_row(r["name"][:70], Text(r["eff_class"], style=colors.get(r["eff_class"], "")),
+                      f"{r['auto_confidence']:.2f}", (r["anime_title"] or "-")[:40], str(r["anime_year"] or ""),
+                      key=str(r["id"]))
+        self.app.sub_title = f"{len(rows)} releases {'(all)' if self.show_all else 'to review'}"
+
+    def action_toggle_all(self) -> None:
+        self.show_all = not self.show_all
+        self.reload()
+
+    @on(DataTable.RowHighlighted)
+    def detail(self, e: DataTable.RowHighlighted) -> None:
+        r = self.rows.get(e.row_key.value) if e.row_key else None
+        if not r:
+            return
+        cands = "\n".join(f"  {c['score']:.2f} {c['title']} ({c.get('year') or '?'}, {c.get('format')}) id {c['anime_id']}"
+                          for c in r["candidates"][:5])
+        self.query_one("#rv-detail", Static).update(
+            f"[b {PINK}]{r['name']}[/]\n{r['path']}\n\nclass: {r['eff_class']} ({r['auto_confidence']:.2f})"
+            f"  category: {r.get('auto_category') or '-'}\n\n[b]reasons[/b]\n" +
+            "\n".join(f"  • {x}" for x in r["reasons"]) + f"\n\n[b]candidates[/b]\n{cands or '  none'}")
+
+    def _ids(self) -> list[int]:
+        return [int(k) for k in self.targets()]
+
+    def action_accept(self) -> None:
+        n = self.app.core.library.confirm_releases(self._ids())
+        self.app.notify(f"confirmed {n}")
+        self.after_bulk()
+        self.reload()
+
+    def action_non_anime(self) -> None:
+        self.app.core.library.correct_release(self._ids(), cls="non_anime")
+        self.after_bulk()
+        self.reload()
+
+    def action_ignore(self) -> None:
+        self.app.core.library.correct_release(self._ids(), cls="ignored")
+        self.after_bulk()
+        self.reload()
+
+    def action_change(self) -> None:
+        ids = self._ids()
+        if not ids:
+            return
+        r = self.rows.get(str(ids[0]))
+        q = (json.loads(r["parsed"]).get("title") if r and r.get("parsed") else None) or (r["name"] if r else "")
+
+        def done(aid: int | None) -> None:
+            if aid:
+                self.app.core.library.correct_release(ids, anime_id=aid)
+                self.app.notify(f"matched {len(ids)} release(s) to #{aid}")
+                self.after_bulk()
+                self.reload()
+        self.app.push_screen(CatalogPicker(self.app.core, q), done)
+
+    def action_rule(self) -> None:
+        for i in self._ids():
+            r = self.rows.get(str(i))
+            if r:
+                self.app.core.library.add_rule("directory" if r["is_dir"] else "file", r["path"], "exclude")
+        self.app.core.scanner().reclassify(self._ids())
+        self.app.notify("permanent exclusion rule added")
+        self.after_bulk()
+        self.reload()
+
+
+class OrganizePane(ListPane):
+    BINDINGS = ListPane.BINDINGS + [
+        Binding("n", "new_plan", "New plan"), Binding("A", "approve_safe", "Approve safe"),
+        Binding("a", "approve_sel", "Approve sel"), Binding("r", "reject_sel", "Reject"),
+        Binding("ctrl+x", "apply", "Apply"), Binding("u", "rollback", "Rollback"),
+    ]
+    plan_id: int | None = None
+
+    def compose(self) -> ComposeResult:
+        with Horizontal(classes="bar"):
+            yield Input(placeholder="destination directory", id="org-dest")
+            yield Select([(x, x) for x in ("title", "preserve", "franchise", "format", "era", "season")],
+                         value="title", id="org-tpl", allow_blank=False)
+            yield Select([(x, x) for x in ("auto", "hardlink", "reflink", "copy", "symlink", "catalog", "move")],
+                         value="auto", id="org-strategy", allow_blank=False)
+        yield Static("", id="org-summary")
+        with Horizontal():
+            yield DataTable(cursor_type="row", zebra_stripes=True)
+            yield VerticalScroll(Static("", id="org-tree"), id="side")
+
+    def on_mount(self) -> None:
+        core = self.app.core
+        self.query_one("#org-dest", Input).value = core.settings.organization.destination or ""
+        self.table.add_columns("op", "status", "source", "destination", "notes")
+        last = core.db.scalar("SELECT max(id) FROM plans WHERE status IN ('draft','approved','partial')")
+        if last:
+            self.plan_id = last
+            self.reload()
+
+    def action_new_plan(self) -> None:
+        from ..organize.planner import PlanOptions
+        core = self.app.core
+        dest = self.query_one("#org-dest", Input).value.strip()
+        if not dest:
+            self.app.notify("set a destination directory first", severity="warning")
+            return
+        try:
+            self.plan_id = core.organizer().create_plan(PlanOptions(
+                destination=dest, template=self.query_one("#org-tpl", Select).value,
+                strategy=self.query_one("#org-strategy", Select).value))
+        except ValueError as e:
+            self.app.notify(str(e), severity="error")
+            return
+        core.settings.organization.destination = dest
+        core.save_settings()
+        self.reload()
+
+    def reload(self) -> None:
+        if not self.plan_id:
+            return
+        core = self.app.core
+        org = core.organizer()
+        items = org.items(self.plan_id)
+        s = org.summary(self.plan_id)
+        dest = core.db.scalar("SELECT destination FROM plans WHERE id=?", (self.plan_id,))
+        st = {}
+        for i in items:
+            st[i["status"]] = st.get(i["status"], 0) + 1
+        warn = "  ".join(f"[yellow]{w}[/]" for w in s.get("warnings", []))
+        self.query_one("#org-summary", Static).update(
+            f"[b]Plan {self.plan_id}[/b] → {dest}  · {s.get('files', 0)} files · {human(s.get('bytes'))} · ops {s.get('by_op')}"
+            f" · extra storage [b]{human(s.get('extra_bytes'))}[/b] · conflicts {s.get('conflicts')} · seeding affected "
+            f"{s.get('seeding_affected')} · status {st} {warn}")
+        t = self.table
+        t.clear()
+        colors = {"approved": MINT, "done": MINT, "blocked": "red", "failed": "red", "rejected": "#777777",
+                  "skipped": "#777777"}
+        tree: dict = {}
+        for i in items:
+            notes = "; ".join(json.loads(i["warnings"] or "[]") + ([i["conflict"]] if i["conflict"] else []))
+            rel = os.path.relpath(i["dest_path"], dest) if i["dest_path"] else "-"
+            t.add_row(i["operation"], Text(i["status"], style=colors.get(i["status"], "")),
+                      os.path.basename(i["source_path"])[:50], rel[:60], notes[:60], key=str(i["id"]))
+            node = tree
+            for part in rel.split("/")[:-1]:
+                node = node.setdefault(part + "/", {})
+            node.setdefault(os.path.basename(rel), None)
+
+        def render(node, depth=0, out=None, limit=400):
+            out = out if out is not None else []
+            for k in sorted(node):
+                if len(out) > limit:
+                    break
+                out.append("  " * depth + k)
+                if isinstance(node[k], dict):
+                    render(node[k], depth + 1, out, limit)
+            return out
+        self.query_one("#org-tree", Static).update(f"[b {LAV}]After:[/] {dest}/\n" + "\n".join(render(tree)))
+
+    def action_approve_safe(self) -> None:
+        if self.plan_id:
+            n = self.app.core.organizer().approve(self.plan_id, safe_only=True)
+            self.app.notify(f"approved {n} safe operations")
+            self.reload()
+
+    def action_approve_sel(self) -> None:
+        if self.plan_id:
+            n = self.app.core.organizer().approve(self.plan_id, [int(k) for k in self.targets()])
+            self.app.notify(f"approved {n}")
+            self.after_bulk()
+            self.reload()
+
+    def action_reject_sel(self) -> None:
+        if self.plan_id:
+            self.app.core.organizer().reject(self.plan_id, [int(k) for k in self.targets()])
+            self.after_bulk()
+            self.reload()
+
+    def action_apply(self) -> None:
+        if not self.plan_id:
+            return
+        core = self.app.core
+        n = core.db.scalar("SELECT count(*) FROM plan_items WHERE plan_id=? AND status='approved'", (self.plan_id,))
+        extra = core.db.scalar("SELECT sum(extra_bytes) FROM plan_items WHERE plan_id=? AND status='approved'",
+                               (self.plan_id,))
+        ops = core.db.query("SELECT operation, count(*) FROM plan_items WHERE plan_id=? AND status='approved' GROUP BY 1",
+                            (self.plan_id,))
+        if not n:
+            self.app.notify("nothing approved", severity="warning")
+            return
+
+        def go(ok: bool | None) -> None:
+            if ok:
+                self.run_apply()
+        self.app.push_screen(Confirm(f"Apply {n} approved operations "
+                                     f"({', '.join(f'{r[0]} ×{r[1]}' for r in ops)})?\n"
+                                     f"Additional storage: {human(extra)}\nEvery operation is journaled and can be "
+                                     f"rolled back."), go)
+
+    @work(thread=True, exclusive=True)
+    def run_apply(self) -> None:
+        core = self.app.core
+        res = core.organizer().apply(self.plan_id)
+        self.app.call_from_thread(self.app.notify, f"applied: {res}")
+        self.app.call_from_thread(self.reload)
+
+    def action_rollback(self) -> None:
+        if not self.plan_id:
+            return
+        from ..fsops import rollback
+        pre = rollback(self.app.core.db, plan_id=self.plan_id, dry_run=True)
+
+        def go(ok: bool | None) -> None:
+            if ok:
+                res = rollback(self.app.core.db, plan_id=self.plan_id)
+                self.app.core.db.execute("UPDATE plan_items SET status='rolled_back' WHERE plan_id=? AND status='done'",
+                                         (self.plan_id,))
+                self.app.notify(f"rolled back {res.rolled_back}, failed {res.failed}")
+                self.reload()
+        self.app.push_screen(Confirm(f"Undo {pre.rolled_back} operations? ({pre.failed} cannot be undone safely "
+                                     "and will be left untouched)"), go)
+
+
+class DiscoverPane(ListPane):
+    BINDINGS = ListPane.BINDINGS + [
+        Binding("R", "run", "Run"), Binding("y", "decide('accepted')", "Accept"), Binding("n", "decide('rejected')", "Reject"),
+        Binding("w", "decide('watchlist')", "Watchlist"), Binding("s", "decide('skipped')", "Skip"),
+        Binding("h", "decide('hide_franchise')", "Hide fr."), Binding("m", "decide('more_like')", "More"),
+        Binding("l", "decide('less_like')", "Less"), Binding("x", "decide('non_anime')", show=False),
+        Binding("v", "decide('watched')", "Seen"), Binding("o", "open", "Open"), Binding("u", "undo", "Undo"),
+    ]
+    run_id: int | None = None
+
+    def compose(self) -> ComposeResult:
+        modes = ["general", "hidden_gems", "retro", "obscure_ova", "deep_cuts", "staff", "mood", "experimental",
+                 "roulette", "contrasting", "rediscover", "complete", "more_like", "combined"]
+        with Horizontal(classes="bar"):
+            yield Select([(m, m) for m in modes], value="general", id="rc-mode", allow_blank=False)
+            yield Select([(str(n), n) for n in (25, 50, 100, 250, 500, 1000)], value=50, id="rc-count", allow_blank=False)
+            yield Select([(o, o) for o in ("any", "mainstream", "less_mainstream", "hidden_gems", "obscure",
+                                           "deep_cuts", "extremely_obscure")], value="any", id="rc-obs", allow_blank=False)
+            yield Input(placeholder="mood tags / decades / seed ids (e.g. surreal, cozy | 1990 | 123)", id="rc-extra")
+        with Horizontal():
+            yield DataTable(cursor_type="row", zebra_stripes=True)
+            yield VerticalScroll(Static("", id="rc-detail"), id="detail")
+
+    def on_mount(self) -> None:
+        self.table.add_columns("#", "title", "year", "fmt", "match", "status")
+        last = self.app.core.db.scalar("SELECT max(id) FROM rec_runs")
+        if last:
+            self.run_id = last
+            self.reload()
+
+    @on(Input.Submitted, "#rc-extra")
+    def _go(self) -> None:
+        self.action_run()
+
+    def action_run(self) -> None:
+        from ..recommend.engine import RecParams
+        extra = self.query_one("#rc-extra", Input).value
+        moods, decades, seeds = [], [], []
+        for part in [x.strip() for x in extra.replace("|", ",").split(",") if x.strip()]:
+            if part.isdigit() and len(part) == 4 and part.endswith("0"):
+                decades.append(int(part))
+            elif part.isdigit():
+                seeds.append(int(part))
+            else:
+                moods.append(part)
+        mode = self.query_one("#rc-mode", Select).value
+        if mode in ("more_like", "combined") and not seeds:
+            lib = self.app.screen.query(LibraryPane)
+            seeds = [int(k) for k in (lib.first().targets() if lib else [])]
+        p = RecParams(mode=mode, count=self.query_one("#rc-count", Select).value,
+                      obscurity=self.query_one("#rc-obs", Select).value, mood_tags=moods, decades=decades,
+                      seed_anime=seeds)
+        self.app.notify("computing recommendations…")
+        self._compute(p)
+
+    @work(thread=True, exclusive=True)
+    def _compute(self, p) -> None:
+        res = self.app.core.recommender().run(p)
+        self.run_id = res.run_id
+        self.app.call_from_thread(self.reload)
+        if res.note:
+            self.app.call_from_thread(self.app.notify, res.note, timeout=12)
+
+    def reload(self) -> None:
+        from ..recommend.engine import run_items
+        if not self.run_id:
+            return
+        items = run_items(self.app.core.db, self.run_id)
+        self.items = {str(i["anime_id"]): i for i in items}
+        t = self.table
+        cur = self.cursor_key()
+        t.clear()
+        colors = {"accepted": MINT, "watchlist": MINT, "rejected": "#777777", "skipped": "#999999"}
+        for i in items:
+            t.add_row(str(i["rank"]), i["title"][:55], str(i["year"] or ""), i["format"] or "", f"{i['score']:.2f}",
+                      Text(i["status"], style=colors.get(i["status"], "")), key=str(i["anime_id"]))
+        if cur and cur in self.items:
+            t.move_cursor(row=t.get_row_index(cur))
+        pend = sum(1 for i in items if i["status"] == "pending")
+        self.app.sub_title = f"run #{self.run_id}: {len(items)} recommendations, {pend} to review"
+
+    @on(DataTable.RowHighlighted)
+    def detail(self, e: DataTable.RowHighlighted) -> None:
+        i = self.items.get(e.row_key.value) if e.row_key and hasattr(self, "items") else None
+        if not i:
+            return
+        ex = i["explanation"]
+        sig = "  ".join(f"{k}={v:.2f}" for k, v in ex.get("signals", {}).items() if v)
+        d = self.app.core.library.details(i["anime_id"])
+        self.query_one("#rc-detail", Static).update(
+            f"[b {PINK}]{i['title']}[/] ({i['year'] or '?'}, {i['format']}, {i.get('episodes') or '?'} eps)\n"
+            f"match score {i['score']:.2f} · metadata confidence {ex.get('metadata_confidence')}"
+            f" · popularity percentile {ex.get('popularity_percentile')}\n\n[b]Why[/b]\n" +
+            "\n".join(f"  • {r}" for r in ex.get("reasons", [])) +
+            ("\n\n[b yellow]Possible mismatches[/]\n" + "\n".join(f"  • {m}" for m in ex["mismatches"])
+             if ex.get("mismatches") else "") +
+            f"\n\n[b]Matching tags[/b]: {', '.join(ex.get('matching_tags', []))}"
+            f"\n[b]Related in library[/b]: {', '.join(ex.get('related_library', [])) or '-'}"
+            f"\n[b]Signals[/b]: {sig}\n[b]Sources[/b]: {', '.join(ex.get('sources', []))}\n\n"
+            f"{(d.get('synopsis') or '')[:700]}\n\n[dim]tags: {', '.join(d.get('provider_tags', [])[:25])}[/dim]")
+
+    def action_decide(self, status: str) -> None:
+        from ..recommend.engine import decide
+        core = self.app.core
+        keys = self.targets()
+        for k in keys:
+            if status == "less_like":
+                core.library.feedback(int(k), "less_like")
+                decide(core.db, self.run_id, int(k), "rejected")
+            elif status == "more_like":
+                decide(core.db, self.run_id, int(k), "more_like")
+            else:
+                decide(core.db, self.run_id, int(k), status)
+        self.after_bulk()
+        self.reload()
+        if len(keys) == 1:
+            self.table.action_cursor_down()
+
+    def action_undo(self) -> None:
+        from ..recommend.engine import undo_decision
+        r = undo_decision(self.app.core.db, self.run_id) if self.run_id else None
+        self.app.notify("undone" if r else "nothing to undo")
+        self.reload()
+
+    def action_open(self) -> None:
+        k = self.cursor_key()
+        if not k:
+            return
+        mal = self.app.core.db.scalar("SELECT provider_id FROM anime_ids WHERE anime_id=? AND provider='mal'", (int(k),))
+        url = f"https://myanimelist.net/anime/{mal}" if mal else None
+        if url:
+            webbrowser.open(url)
+        else:
+            self.app.notify("no MyAnimeList id known", severity="warning")
+
+
+class DuplicatesPane(Vertical):
+    def compose(self) -> ComposeResult:
+        yield Static("[b]Duplicate releases[/b] (report only — nothing is deleted)  [dim]press r to refresh[/dim]")
+        yield DataTable(cursor_type="row", zebra_stripes=True)
+
+    BINDINGS = [Binding("r", "reload", "Refresh")]
+
+    def on_mount(self) -> None:
+        self.query_one(DataTable).add_columns("anime", "release", "res", "codec", "src", "size", "eps", "group")
+        self.action_reload()
+
+    def action_reload(self) -> None:
+        from ..library.collection import Duplicates
+        d = Duplicates(self.app.core.db)
+        t = self.query_one(DataTable)
+        t.clear()
+        for g in d.logical():
+            for i, r in enumerate(d.compare([x["id"] for x in g.releases], {"prefer_bluray": True})):
+                t.add_row(g.title if i == 0 else "", r["name"][:60], r["resolution"] or "", r["video_codec"] or "",
+                          r["source"] or "", human(r["size"]), str(r["episode_count"]), r["group"] or "")
+
+
+class HistoryPane(Vertical):
+    BINDINGS = [Binding("r", "reload", "Refresh")]
+
+    def compose(self) -> ComposeResult:
+        yield Static("[b]Organization plans & operation journal[/b]  (rollback: open the plan in Organize, press u)")
+        yield DataTable(cursor_type="row", zebra_stripes=True)
+
+    def on_mount(self) -> None:
+        self.query_one(DataTable).add_columns("plan", "status", "destination", "strategy", "items", "done", "failed",
+                                              "journal ops")
+        self.action_reload()
+
+    def action_reload(self) -> None:
+        t = self.query_one(DataTable)
+        t.clear()
+        for r in self.app.core.db.query(
+                "SELECT p.*, (SELECT count(*) FROM plan_items i WHERE i.plan_id=p.id) n, "
+                "(SELECT count(*) FROM plan_items i WHERE i.plan_id=p.id AND status='done') d, "
+                "(SELECT count(*) FROM plan_items i WHERE i.plan_id=p.id AND status='failed') f, "
+                "(SELECT count(*) FROM op_journal j WHERE j.plan_id=p.id) j FROM plans p ORDER BY id DESC LIMIT 200"):
+            t.add_row(str(r["id"]), r["status"], r["destination"], r["strategy"], str(r["n"]), str(r["d"]),
+                      str(r["f"]), str(r["j"]), key=str(r["id"]))
+
+
+# ---------------------------------------------------------------- app
+
+class AnimeHoundTUI(App):
+    CSS = CSS
+    TITLE = "AnimeHound"
+    BINDINGS = [
+        Binding("1", "tab('dash')", "Home", show=False), Binding("2", "tab('lib')", "Library", show=False),
+        Binding("3", "tab('review')", "Review", show=False), Binding("4", "tab('org')", "Organize", show=False),
+        Binding("5", "tab('disc')", "Discover", show=False), Binding("6", "tab('dup')", show=False),
+        Binding("7", "tab('hist')", show=False), Binding("question_mark", "help", "Help"),
+        Binding("S", "scan", "Scan", show=False), Binding("C", "catalog", show=False), Binding("q", "quit", "Quit"),
+    ]
+
+    def __init__(self, core: Core | None = None):
+        super().__init__()
+        self.core = core or Core()
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=True)
+        with TabbedContent(initial="dash"):
+            with TabPane("1 Home", id="dash"):
+                yield Dashboard()
+            with TabPane("2 Library", id="lib"):
+                yield LibraryPane()
+            with TabPane("3 Review", id="review"):
+                yield ReviewPane()
+            with TabPane("4 Organize", id="org"):
+                yield OrganizePane()
+            with TabPane("5 Discover", id="disc"):
+                yield DiscoverPane()
+            with TabPane("6 Duplicates", id="dup"):
+                yield DuplicatesPane()
+            with TabPane("7 History", id="hist"):
+                yield HistoryPane()
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one(Dashboard).refresh_stats(self.core)
+        if not self.core.catalog_ready():
+            self.log_line("[yellow]Catalog is empty — press C to download & import the offline anime database.[/]")
+
+    def log_line(self, msg: str) -> None:
+        self.query_one("#log", RichLog).write(msg)
+
+    def _focus_tab(self, tab: str) -> None:
+        pane = self.query_one(f"#{tab}", TabPane)
+        tables = pane.query(DataTable)
+        if tables:
+            tables.first().focus()
+
+    def action_tab(self, tab: str) -> None:
+        if isinstance(self.screen, ModalScreen):
+            return
+        if isinstance(self.focused, Input):
+            return
+        self.query_one(TabbedContent).active = tab
+        self._focus_tab(tab)
+        if tab == "dash":
+            self.query_one(Dashboard).refresh_stats(self.core)
+
+    @on(TabbedContent.TabActivated)
+    def _activated(self, e: TabbedContent.TabActivated) -> None:
+        pid = e.pane.id
+        for cls in (LibraryPane, ReviewPane, OrganizePane, DiscoverPane):
+            for p in e.pane.query(cls):
+                if hasattr(p, "reload") and cls in (LibraryPane, ReviewPane):
+                    p.reload()
+        self._focus_tab(pid)
+
+    def action_help(self) -> None:
+        self.push_screen(HelpScreen())
+
+    @work(thread=True, exclusive=True, group="bg")
+    def action_scan(self) -> None:
+        core = Core(paths=self.core.paths)  # own DB connection in this thread
+        self.call_from_thread(self.log_line, "scanning…")
+        sc = core.scanner()
+        _, st = sc.scan(progress=lambda i, n, name: self.call_from_thread(self.log_line, f"  [{i}/{n}] {name}")
+                        if i % 25 == 0 or i == n else None)
+        self.call_from_thread(self.log_line, f"[green]scan done[/]: {st.releases_seen} releases, {st.by_class}")
+        for u in st.roots_unavailable:
+            self.call_from_thread(self.log_line, f"[yellow]unavailable: {u}[/]")
+        self.call_from_thread(self.query_one(Dashboard).refresh_stats, self.core)
+
+    @work(thread=True, exclusive=True, group="bg")
+    def action_catalog(self) -> None:
+        core = Core(paths=self.core.paths)
+        self.call_from_thread(self.log_line, "downloading + importing offline catalog…")
+        try:
+            st = core.update_catalog()
+            self.call_from_thread(self.log_line, f"[green]catalog imported[/]: {st}")
+        except Exception as e:
+            self.call_from_thread(self.log_line, f"[red]catalog import failed: {e}[/]")
+        self.call_from_thread(self.query_one(Dashboard).refresh_stats, self.core)
+
+
+def main() -> int:
+    from ..core import setup_logging
+    core = Core()
+    setup_logging(core.paths)
+    AnimeHoundTUI(core).run()
+    return 0
+
+
+if __name__ == "__main__":
+    main()
