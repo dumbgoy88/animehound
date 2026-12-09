@@ -40,7 +40,7 @@ def run_setup(app, con: Console) -> int:
               "  [cyan]incoming[/cyan] a download inbox → like torrent, and the optional watcher checks it for new "
               "downloads\n")
     while True:
-        p = _ask_dir(con, "Directory to scan (press Enter on an empty line when done)")
+        p = _ask_dir(con, "Directory to scan (press Enter on an empty line when done; saved roots are kept)")
         if not p:
             break
         kind = Prompt.ask("  kind of directory (Enter = torrent)", choices=["torrent", "media", "incoming"], default="torrent")
@@ -53,7 +53,9 @@ def run_setup(app, con: Console) -> int:
             os.makedirs(dest, exist_ok=True)
         s.organization.destination = dest
     # 3. torrent client
-    if Confirm.ask("Connect a torrent client (read-only) now?", default=False):
+    if Confirm.ask("Connect a torrent client (read-only) now?" +
+                   (f" (already configured: {", ".join(c.name for c in s.torrent_clients)})" if s.torrent_clients else ""),
+                   default=False):
         kind = Prompt.ask("client", choices=["qbittorrent", "transmission", "deluge", "rtorrent"], default="qbittorrent")
         url = Prompt.ask("URL", default={"qbittorrent": "http://127.0.0.1:8080",
                                          "transmission": "http://127.0.0.1:9091/transmission/rpc",
@@ -70,20 +72,25 @@ def run_setup(app, con: Console) -> int:
             save_secrets(sec, app.paths)
     # 4. organization method
     s.organization.template = Prompt.ask(
-        "Organization layout", choices=["preserve", "title", "franchise", "format", "era", "season"], default="title")
+        "Organization layout", choices=["preserve", "title", "franchise", "format", "era", "season"],
+        default=s.organization.template if s.organization.template in ("preserve", "title", "franchise", "format", "era", "season") else "title")
     s.organization.strategy = Prompt.ask(
-        "File operation", choices=["auto", "hardlink", "reflink", "copy", "symlink", "catalog"], default="auto")
+        "File operation", choices=["auto", "hardlink", "reflink", "copy", "symlink", "catalog"],
+        default=s.organization.strategy if s.organization.strategy != "move" else "auto")
     # 5. language
     s.title_language = Prompt.ask("Preferred title language", choices=["romaji", "english", "japanese"],
                                   default=s.title_language)
     # 6. classification rules
-    s.classification.include_donghua = Confirm.ask("Treat Chinese animation (donghua) as anime?", default=False)
-    s.classification.include_korean = Confirm.ask("Treat Korean animation as anime?", default=False)
+    s.classification.include_donghua = Confirm.ask("Treat Chinese animation (donghua) as anime?",
+                                                       default=s.classification.include_donghua)
+    s.classification.include_korean = Confirm.ask("Treat Korean animation as anime?",
+                                                      default=s.classification.include_korean)
     s.classification.include_anime_inspired_western = Confirm.ask(
-        "Treat anime-inspired Western animation as anime?", default=False)
+        "Treat anime-inspired Western animation as anime?", default=s.classification.include_anime_inspired_western)
     # 7. providers
     s.providers.offline_only = not Confirm.ask(
-        "Allow online metadata lookups (AniList/Jikan; IDs and normalized titles only)?", default=True)
+        "Allow online metadata lookups (AniList/Jikan; IDs and normalized titles only)?",
+        default=not s.providers.offline_only)
     s.first_run_complete = True
     app.save_settings()
 
