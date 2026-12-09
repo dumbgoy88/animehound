@@ -173,6 +173,8 @@ class Settings(BaseModel):
         "Justwatch": "https://www.justwatch.com/us/search?q={title_q}",
     })
     gui_theme_accent: str = "#f4a7c3"
+    fetch_artwork: bool = True          # cover images from the catalog's CDN URLs, cached locally
+    tui_covers: Literal["auto", "off"] = "auto"
     show_mascot: bool = True
 
 
