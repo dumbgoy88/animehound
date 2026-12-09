@@ -56,11 +56,11 @@ HELP = """
 # AnimeHound keys
 
 **Global**: `1`/`F1` Dashboard · `2`/`F2` Library · `3`/`F3` Review · `4`/`F4` Organize · `5`/`F5` Discover · `6`/`F6` Duplicates · `7`/`F7` History · `?` help · `q` quit
-(inside the Library list the digit keys rate, so use `F1`–`F7` there)
+
 
 **Lists**: `j/k` move · `g/G` top/bottom · `space` select · `ctrl+a` select all visible · `/` search · `esc` clear selection
 
-**Library**: `1-9`,`0` rate (0 = 10) · `-` clear rating · `f` favourite · `w` completed · `p` plan to watch · `d` dropped
+**Library**: `r` then `1-9`/`0` rate (0 = 10; `r -` clears) · `f` favourite · `w` completed · `p` plan to watch · `d` dropped
 `t` tag selection · `T` negative tag · `x` exclude from training · `enter` details · `o` open folder · `P` play next episode
 
 **Review**: `a` accept verdict · `n` not anime · `i` ignore · `c` change match · `e` exclusion rule for directory
@@ -331,12 +331,11 @@ class Dashboard(VerticalScroll):
 
 class LibraryPane(ListPane):
     BINDINGS = ListPane.BINDINGS + [
-        *[Binding(str(d), f"rate({10 if d == 0 else d})", show=False) for d in range(10)],
-        Binding("minus", "rate(-1)", show=False), Binding("f", "fav", "Fav"), Binding("w", "status('completed')", "Done"),
+        Binding("r", "start_rating", "Rate"), Binding("f", "fav", "Fav"), Binding("w", "status('completed')", "Done"),
         Binding("p", "status('plan_to_watch')", "Plan"), Binding("d", "status('dropped')", "Drop"),
         Binding("t", "tag(1)", "Tag"), Binding("T", "tag(-1)", show=False), Binding("x", "exclude", show=False),
         Binding("slash", "search", "Search"), Binding("o", "open", "Folder"), Binding("P", "play", "Play"),
-        Binding("r", "reload", show=False),
+        Binding("ctrl+r", "reload", show=False),
     ]
 
     def compose(self) -> ComposeResult:
@@ -433,6 +432,30 @@ class LibraryPane(ListPane):
 
     def _ids(self) -> list[int]:
         return [int(k) for k in self.targets()]
+
+    _rating_pending = False
+
+    def action_start_rating(self) -> None:
+        """`r` then a digit: 1-9, 0 = 10, - clears, esc cancels. Keeps the digit keys free for tabs."""
+        n = len(self._ids())
+        if not n:
+            return
+        self._rating_pending = True
+        self.app.notify(f"Rate {n} anime: press 1-9, 0 = 10, - to clear, esc to cancel", timeout=4)
+
+    def on_key(self, event) -> None:
+        if not self._rating_pending:
+            return
+        self._rating_pending = False
+        event.prevent_default()
+        event.stop()
+        if event.character and event.character.isdigit():
+            d = int(event.character)
+            self.action_rate(10 if d == 0 else d)
+        elif event.key in ("minus", "-"):
+            self.action_rate(-1)
+        else:
+            self.app.notify("rating cancelled")
 
     def action_rate(self, v: int) -> None:
         ids = self._ids()

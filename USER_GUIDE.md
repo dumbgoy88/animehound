@@ -133,11 +133,10 @@ Use `animehound collections` to list smart collections and `animehound collectio
 The shortcut labels below match the applications' own help and headers.
 
 > **TUI Global** `1`/`F1` Dashboard · `2`/`F2` Library · `3`/`F3` Review · `4`/`F4` Organize · `5`/`F5` Discover · `6`/`F6` Duplicates · `7`/`F7` History · `?` help · `q` quit
-> (inside the Library list the digit keys rate, so use `F1`–`F7` there)
 
 > **TUI Lists** `j/k` move · `g/G` top/bottom · `space` select · `ctrl+a` select all visible · `/` search · `esc` clear selection
 
-> **TUI Library** `1-9`,`0` rate (0 = 10) · `-` clear rating · `f` favourite · `w` completed · `p` plan to watch · `d` dropped
+> **TUI Library** `r` then `1-9`/`0` rate (0 = 10; `r -` clears) · `f` favourite · `w` completed · `p` plan to watch · `d` dropped
 > `t` tag selection · `T` negative tag · `x` exclude from training · `enter` details · `o` open folder · `P` play next episode
 
 > **GUI Library** Space/ctrl/shift to multi-select · 1–9,0 rate · F favourite · W completed · P plan · D dropped · T tag · Enter details · O open folder · ctrl+P play next
