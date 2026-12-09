@@ -1,0 +1,190 @@
+# AnimeHound user guide
+
+## Set up and scan
+
+Run `animehound setup` to choose source directories, an optional dedicated destination, a torrent client, an organization layout, a title language, classification preferences, and online lookup settings. Setup imports the catalog if needed and scans the sources you added. The GUI is wired to launch a first-run wizard and offers a Setup wizard button. This checkout is missing both `gui.pages_extra` and `gui.wizard`, so use CLI setup and the TUI. The GUI controls below describe the page implementations in the source.
+
+```sh
+animehound roots add /mnt/media --kind media
+animehound scan
+animehound roots list
+animehound roots remove --id 2
+```
+
+| Root kind | Use |
+| --- | --- |
+| `torrent` | Torrent downloads or seeding data. The default for paths passed to `scan` or `roots add`. |
+| `media` | General media sources to index. |
+| `incoming` | A staging directory. The watcher polls this kind and `torrent` roots. |
+| `library` | An organized collection to index. These roots are excluded as organization sources and skipped when nested under sources. |
+
+Passing a directory to `scan` registers it and scans the supplied paths. Reuse the existing kind with `--kind` when passing a previously registered path. With no paths, `scan` visits enabled roots. Incremental scans skip unchanged releases. Use `scan --force` to reclassify unchanged releases. Disconnected roots keep their catalog entries and mark them unavailable. Removing a root forgets its index entries in the database and leaves the files on disk.
+
+## Review classifications
+
+AnimeHound combines catalog matches, origin metadata, filename cues, and file composition. Inspect probable and uncertain results in Review, including the reasons and alternate matches. The classifier uses these default thresholds after scoring. Strong policy penalties and composition checks also affect the verdict.
+
+| Class | Meaning |
+| --- | --- |
+| `anime` | High-confidence match at 0.85 or above, or a user-confirmed anime verdict. |
+| `probable` | Confidence from 0.65 up to 0.85. Accepting this verdict promotes it to `anime`. |
+| `uncertain` | Confidence from 0.35 up to 0.65, or ambiguous media such as a suspected AMV. |
+| `non_anime` | Lower anime confidence or non-video content such as music, software, and documents. |
+| `ignored` | Excluded by a rule or marked ignored by the user. |
+
+```sh
+animehound review
+animehound catalog search "Cowboy Bebop"
+animehound review --release 12 --set-anime 42
+animehound review --release 13 --set-class non_anime
+animehound review --release 14 --confirm
+```
+
+A release ID identifies the indexed files or folder. An anime ID identifies a catalog title. Use `--confirm-all-probable` only after checking the probable queue. Corrections are persistent overrides and survive rescans.
+
+Use permanent rules for future matches. The GUI offers directory/file, title, glob, and regular expression. The TUI installs a rule for each selected path, using directory or exact file according to the release. The library service additionally supports franchise and category rules. Precedence is exact file, directory prefix, title ID, franchise ID, glob, regular expression, then category. These rules update automatic verdicts. Existing user overrides still take precedence.
+
+Japanese production is positive evidence. Donghua, Korean animation, and anime-inspired Western animation receive penalties by default. Adjust `include_donghua`, `include_korean`, and `include_anime_inspired_western` under `[classification]` and rescan with `--force`. These flags remove classification penalties and also affect recommendation eligibility by origin. `include_coproductions` controls recommendation eligibility for catalog entries marked as co-productions.
+
+> **TUI Review** `a` accept verdict · `n` not anime · `i` ignore · `c` change match · `e` exclusion rule for directory
+
+> **GUI Review** A accept · N not anime · I ignore · C change match · E permanent exclusion · bulk-select with shift/ctrl. User corrections always survive rescans.
+
+## Organize an anime library
+
+Create the destination directory before planning. A dry run saves a plan in SQLite and may create and remove temporary capability probes in the destination. It leaves media unchanged. Review its per-file paths, conflicts, warnings, and extra bytes. Plans select `anime` by default. Use `--include-probable` to include probable releases deliberately.
+
+| Layout | Destination directory |
+| --- | --- |
+| `preserve` | Preserve release folder or file names without a title template. |
+| `title`, `jellyfin` | `{title} ({year})` |
+| `franchise` | `{franchise}/{title} ({year})` |
+| `format` | `{format}/{title} ({year})` |
+| `era` | `{decade}/{title} ({year})` |
+| `season` | `{title} ({year})/Season {season}` |
+
+A custom `--template` is relative to the destination. Supported fields are `{title}`, `{english_title}`, `{japanese_title}`, `{romanized_title}`, `{year}`, `{decade}`, `{franchise}`, `{season}`, `{episode}`, `{format}`, `{studio}`, `{resolution}`, `{codec}`, `{release_group}`, `{source}`, `{provider_id}`, and `{release_name}`. Episode data in folders comes from the release name when available. `--rename` opts into destination video naming. For eligible episodes, `--naming jellyfin`, `plex`, or `kodi` uses season/episode-style names. The plain convention uses episode numbers. Unidentified releases need the `preserve` layout.
+
+| Strategy | Planner behavior |
+| --- | --- |
+| `auto` | Hardlink if possible, otherwise reflink if possible, otherwise propose a full copy with a size warning. |
+| `hardlink` | Share the source inode on a compatible mount, saving space and preserving the seeding path. |
+| `reflink` | Clone with copy-on-write on supported storage. |
+| `copy` | Create independent file data using additional space. |
+| `symlink` | Point to the original path, which must remain accessible. |
+| `move` | Available only when ownership is classified unmanaged. On a different filesystem, the executor copies and verifies before removing the original. |
+| `catalog` | Record a catalog-only plan item with no media write. |
+| `relocate` | Ask the torrent client to move the entire torrent. This is a separate release-level operation. |
+
+Explicit unsupported link operations are blocked. Partial files or incomplete releases are skipped by the per-file strategy selector. Mixed torrent plans can select anime members and eligible companion files while leaving unrelated content in place.
+
+### Torrent clients and relocation
+
+Configure qBittorrent, Transmission, Deluge, or rTorrent in setup or with `torrents add-client --name NAME --kind KIND --url URL`. Put client passwords under `[torrent_clients.NAME]` in `secrets.toml` or use `--password-stdin`. Each client can map remote path prefixes to local paths with its `path_map` config. The longest matching prefix wins.
+
+`animehound torrents sync` gets versions, torrent status, paths, and file membership without changing the client. `torrents list` reads that local snapshot. Ownership is managed if the snapshot matches files or a content path. If unmatched and all enabled clients synced successfully within six hours, it is unmanaged. With no fresh successful sync, unmatched `torrent` and `incoming` entries are unknown and direct moves are blocked. The manager treats unmatched `media` and `library` entries as unmanaged even when clients are unconfigured or unreachable.
+
+For relocation, sync first, then preview with `organize --dry-run --strategy relocate --dest /path/to/Anime`. Relocation requires a known complete torrent and blocks torrents identified as mixed. Approve and apply manually. The client receives the mapped destination, then AnimeHound waits for the move and requests a recheck. It verifies completion and the presence of reported files, resumes previously active torrents when appropriate, and refreshes the snapshot. The filesystem journal does not undo client relocation.
+
+### Apply and roll back
+
+```sh
+animehound organize --dry-run --dest /path/to/Anime --manifest plan.json
+animehound organize --apply --plan-id N --approve-safe
+animehound operations --plan-id N
+animehound rollback --plan-id N
+```
+
+Replace `N` with the reported ID. `--approve-safe` approves pending conflict-free hardlinks, reflinks, symlinks, and catalog items. Use `--approve-all` to include other eligible operations, including copies, moves, and relocation. The CLI asks for confirmation before applying approved items. Use the TUI or GUI to approve selected items. The executor checks source identity and destination safety, journals its intent before writing, and refuses overwrites. Rollback previews eligible entries and checks file identities before undoing them. It leaves changed destinations and other unsafe entries alone. Rollback can also target `--batch`.
+
+> **TUI Organize** `n` new plan · `A` approve safe (hardlink/reflink/symlink) · `a` approve selected · `r` reject selected
+> `ctrl+x` apply approved (asks to confirm) · `u` rollback this plan
+
+## Watch incoming downloads
+
+`animehound watch` polls enabled torrent and incoming roots every 120 seconds by default. Use `--once` for one scan tick. The installed systemd timer can run a daily read-only scan. The installed watcher service and timer require explicit enablement.
+
+The default `automation_mode = "manual"` permits scanning when you start the watcher, with automatic organization disabled. `scan_only` also only scans. To enable file operations, configure a mode and an enabled source/destination rule in `config.toml`.
+
+```toml
+automation_mode = "auto_hardlink"
+
+[[automation_rules]]
+source = "/path/to/downloads"
+destination = "/path/to/Anime"
+operation = "hardlink"
+min_confidence = "confirmed"
+require_completed = true
+enabled = true
+```
+
+The watcher uses the first enabled rule whose source and watched root overlap. It acts on newly stable releases after successive observations with the same signature. Existing releases first seen more than ten minutes ago are treated as already stable on startup. `auto_hardlink` uses hardlink rules only. `auto_nondestructive` allows explicit hardlink, reflink, copy, or symlink rules. The mode named `auto_relocate` is subject to the same four-operation limit. The watcher applies only conflict-free items matching the rule operation. Probable releases require `min_confidence = "probable"`, and incomplete items are blocked. Uncertain items stay in the review flow. There is no automatic move, torrent relocation, or deletion of media.
+
+## Manage, rate, and tag the library
+
+Use `animehound library --search "Bebop"` to find an anime ID or browse Library in the TUI or GUI. The GUI has Table and Covers views and watch status filtering. Entry details show associated releases and catalog metadata. Use `animehound rate 42 --rating 8 --status completed --favorite --tag cozy` to add personal signals. For a negative CLI tag, use the equals form, such as `--tag=-gore`. Ratings, favorite status, personal tags, and feedback influence recommendations.
+
+The shortcut labels below match the applications' own help and headers.
+
+> **TUI Global** `1`/`F1` Dashboard · `2`/`F2` Library · `3`/`F3` Review · `4`/`F4` Organize · `5`/`F5` Discover · `6`/`F6` Duplicates · `7`/`F7` History · `?` help · `q` quit
+> (inside the Library list the digit keys rate, so use `F1`–`F7` there)
+
+> **TUI Lists** `j/k` move · `g/G` top/bottom · `space` select · `ctrl+a` select all visible · `/` search · `esc` clear selection
+
+> **TUI Library** `1-9`,`0` rate (0 = 10) · `-` clear rating · `f` favourite · `w` completed · `p` plan to watch · `d` dropped
+> `t` tag selection · `T` negative tag · `x` exclude from training · `enter` details · `o` open folder · `P` play next episode
+
+> **GUI Library** Space/ctrl/shift to multi-select · 1–9,0 rate · F favourite · W completed · P plan · D dropped · T tag · Enter details · O open folder · ctrl+P play next
+
+`animehound probe` fills missing stream metadata for present, complete video files, including codecs and available audio/subtitle languages. Scanning alone derives media hints from filenames. `animehound play ANIME_ID` or the interface shortcuts launch the next unwatched file. The GUI and TUI can use mpv IPC to record a numbered episode at 90% playback while the interface stays open. The CLI launches the player and exits.
+
+Terminal Library and Discover can show catalog cover art via `textual-image`. Kitty-compatible terminals can display graphical covers. The renderer can fall back to Unicode cells or other supported terminal graphics. The GUI and TUI share the artwork cache. Set `tui_covers = "off"` to turn off terminal covers or `fetch_artwork = false` to use cached artwork only.
+
+## Discover anime
+
+```sh
+animehound recommend --mode more_like --like 42 --count 25 --seed 7
+animehound recommend --mode retro --decade 1990 --format TV OVA --min-score 7
+animehound profiles --refresh
+animehound ask "obscure psychological OVAs from the 1990s"
+```
+
+| Modes | Use |
+| --- | --- |
+| `general` | Rank against your overall taste. |
+| `more_like`, `combined` | Start from selected anime or blend several seeds. |
+| `hidden_gems`, `deep_cuts`, `obscure_ova` | Favor lesser-known titles, with community signals in deep cuts and a default OVA/ONA/special/movie filter in obscure OVA. |
+| `retro` | Explore titles before 2005 unless you supply specific decades. |
+| `staff`, `mood` | Favor shared staff/studios or matching mood tags. |
+| `experimental`, `roulette`, `contrasting` | Explore unusual titles, randomize ordering, or lean away from familiar tastes. |
+| `rediscover`, `complete` | Surface owned unwatched titles or missing entries in familiar franchises. |
+
+Obscurity levels are `any`, `mainstream`, `less_mainstream`, `hidden_gems`, `obscure`, `deep_cuts`, and `extremely_obscure`. They target a relative popularity range in scoring. Popularity is estimated from offline data where online counts are absent. Use CLI filters for decades, year ranges, formats, minimum aggregate score, profiles, and inclusion of owned unwatched titles. By default, recommendations screen out titles such as watched, rated, rejected, and hidden-franchise entries. Diversity, set on the CLI from 0 to 1 or as a percentage in the GUI, reduces repetition from similar tags. Franchise deduplication also limits most runs to one installment per franchise.
+
+Open a result for its matching tags or related titles, source IDs, metadata confidence, and possible mismatches. Match scores are heuristic. A run can return fewer results when filters or deduplication narrow the candidate pool. `profiles --refresh` groups positive training examples into named taste clusters when enough signals exist. Reuse profile IDs with `recommend --profile ID`. Rating, favorites, and feedback refine the taste model.
+
+Runs and review decisions persist. The TUI opens the latest session. The GUI can select earlier sessions, filter to unreviewed titles, and name runs. The CLI accepts `recommend --name` and can export a specific run. Use the review undo shortcut for the latest decision in that run.
+
+> **TUI Discover (rapid review)** `enter`/`R` run · `y` accept · `n` reject · `w` watchlist · `s` skip · `h` hide franchise
+> `m` more like this · `l` less like this · `x` not anime · `v` already watched · `o` open MyAnimeList page · `u` undo
+
+> **GUI Recommendations** Rapid review: Y accept · N reject · W watchlist · S skip · H hide franchise · M more like this · L less like this · X not anime · V already watched · O open page · ctrl+Z undo. Scores are heuristic, not probabilities.
+
+`ask` works with a rule-based parser. With `[ai] enabled = true` and an OpenAI-compatible endpoint, it can also ask a model to interpret the query. Suggestions are grounded in catalog IDs and known tags before the local recommender runs. Use `--no-llm` to keep parsing local. The default endpoint is `http://127.0.0.1:11434/v1`. See [provider and endpoint disclosures](SOURCES.md#what-leaves-the-machine).
+
+## Check completeness and duplicates
+
+`animehound completeness --franchises` compares parsed episode numbers with catalog counts and reports related catalog titles you lack. Treat ambiguous numbering and untyped franchise relationships as estimates. The report is per anime entry. The duplicate report compares releases of the same title and groups paths that share an inode. Run `animehound duplicates --physical` to look for separately stored files with matching fingerprints. Candidate size groups start with videos of at least 50 MiB. Add `--full-hash` to verify contents. Duplicate cleanup is report-only.
+
+## Export, import, and back up
+
+- Export `library`, `recommendations`, `plan`, `operations`, `duplicates`, or `missing` as CSV, JSON, Markdown (`md`), text (`txt`), or HTML. Use `--run-id` for a saved recommendation run or `--plan-id` for a specific plan or its operation journal. `collections` exports JSON, `mal` exports XML, and `anilist` exports JSON.
+- Run `animehound import list.xml --format mal` or `animehound import list.json --format anilist`. Imports match known provider IDs, skip unknown titles, and set watch status, episode counts, and nonzero scores.
+- Run `animehound backup` for a consistent SQLite snapshot. Close other AnimeHound interfaces and stop the watcher before `animehound backup --restore /path/to/snapshot.sqlite3`. Restore first saves the current database to a separate backup.
+- Run `animehound export backup -o animehound.tar.gz` to archive the database, existing `config.toml`, and a manifest. The archive excludes credentials and media. Extract its SQLite file before using `backup --restore`.
+
+## Providers, privacy, and troubleshooting
+
+The offline catalog is the basis for scanning and recommendations. `animehound enrich --relevant` fetches optional metadata for library titles, personal entries, and recent recommendation candidates. `[providers] offline_only = true` disables live provider lookups. Artwork fetching and the optional AI endpoint have independent settings. To seed an offline installation from a local download, run `animehound catalog update --file /path/to/anime-offline-database-minified.json` before setup or scanning. [Sources and privacy](SOURCES.md)
+
+Run `animehound doctor` to check active config and database paths, catalog state, root availability, configured torrent clients, ffprobe, mpv, display, mounts, and any recorded journal recovery. Use `torrents sync` to check actual client connectivity. For stale classifications, check the selected root kind, review overrides, and run `scan --force`. Run `animehound -v recommend` to include mismatch explanations in CLI output. See the log path in the [README](README.md#paths-and-optional-credentials).
