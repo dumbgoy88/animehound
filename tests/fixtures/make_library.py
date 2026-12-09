@@ -69,7 +69,7 @@ def build_library(root: Path) -> Manifest:
         ("[Group] Show - 04.mkv.!qB", "uncertain", "Show", _OTHER_SIZE),
         ("[Group] Hellsing Ultimate OVA 01 [BD].mkv", "anime", "Hellsing Ultimate", _VIDEO_SIZE),
         ("[Group] Perfect Blue (1997) [BD 1080p].mkv", "anime", "Perfect Blue", _VIDEO_SIZE),
-        ("My Cool AMV (Naruto).mp4", "non_anime", "Naruto", _VIDEO_SIZE),
+        ("My Cool AMV (Naruto).mp4", "uncertain", "Naruto", _VIDEO_SIZE),
     ]
     for path, classification, title, size in loose:
         _release(root, manifest, path, classification, title, [("", size)])

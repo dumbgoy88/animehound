@@ -125,12 +125,15 @@ def mount_point_of(path: str) -> str:
 
 class Walker:
     def __init__(self, root: str, *, follow_symlinks: bool = False, cross_mounts: bool = False,
-                 exclude_prefixes: list[str] | None = None, cancel: threading.Event | None = None):
+                 exclude_prefixes: list[str] | None = None, cancel: threading.Event | None = None,
+                 release_depth: int = 1, containers: bool = True):
         self.root = root.rstrip("/") or "/"
         self.follow = follow_symlinks
         self.cross = cross_mounts
         self.exclude = [p.rstrip("/") for p in (exclude_prefixes or [])]
         self.cancel = cancel
+        self.release_depth = max(1, release_depth)
+        self.containers = containers
         self.root_dev = os.stat(self.root).st_dev
         self.errors: list[str] = []
 
@@ -171,7 +174,8 @@ class Walker:
 
     def _release_or_container(self, e: os.DirEntry, depth: int) -> Iterator[ReleaseEntry]:
         if self._is_dir(e):
-            if e.name.lower() in CONTAINER_NAMES and depth < 2:
+            if depth < self.release_depth - 1 or (
+                    self.containers and e.name.lower() in CONTAINER_NAMES and depth < 2):
                 for sub in self._entries(e.path):
                     self._check_cancel()
                     yield from self._release_or_container(sub, depth + 1)
@@ -348,7 +352,9 @@ class Scanner:
         if root["kind"] != "library":
             exclude += [lp for lp in library_paths if lp.startswith(path.rstrip("/") + "/")]
         walker = Walker(path, follow_symlinks=bool(root["follow_symlinks"]),
-                        cross_mounts=bool(root["cross_mounts"]), exclude_prefixes=exclude, cancel=cancel)
+                        cross_mounts=bool(root["cross_mounts"]), exclude_prefixes=exclude, cancel=cancel,
+                        release_depth=root["release_depth"] if root["kind"] == "library" else 1,
+                        containers=root["kind"] != "library")
         now = time.time()
         self.db.execute("UPDATE library_roots SET last_available=?, last_scan_id=? WHERE id=?",
                         (now, scan_id, root["id"]))

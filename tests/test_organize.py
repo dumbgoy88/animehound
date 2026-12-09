@@ -1,0 +1,208 @@
+"""File organization: planning, hardlinks, conflicts, rollback, crash recovery."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+from fixtures.make_library import build_library, build_mixed_torrent
+from test_scan_classify import snapshot
+
+from animehound.fsops import (Executor, FileOp, UnsafeOperation, recover_interrupted, rollback,
+                              detect_capabilities, safe_join)
+from animehound.organize.planner import Organizer, PlanOptions
+from animehound.organize.templates import render_template, sanitize_component, validate_template
+from animehound.scanner import Scanner
+
+
+@pytest.fixture
+def scanned(db, settings, tmp_path):
+    src = tmp_path / "torrents"
+    manifest = build_library(src)
+    dest = tmp_path / "Anime"
+    dest.mkdir()
+    sc = Scanner(db, settings)
+    sc.add_root(str(src))
+    sc.scan()
+    return src, dest, manifest
+
+
+def test_hardlink_organization_preserves_sources(db, settings, scanned):
+    src, dest, _ = scanned
+    before = {p: v for p, v in snapshot(src).items()}
+    org = Organizer(db, settings)
+    pid = org.create_plan(PlanOptions(destination=str(dest), template="title"))
+    items = org.items(pid)
+    assert items
+    assert {i["operation"] for i in items if i["status"] == "pending"} <= {"hardlink"}
+    assert org.approve(pid, safe_only=True) > 0
+    res = org.apply(pid)
+    assert res["failed"] == 0
+    after = snapshot(src)
+    # same files, same contents/mtimes; only link counts increased
+    assert set(after) == set(before)
+    for p, (mode, size, mtime, ino, nlink) in before.items():
+        a = after[p]
+        assert a[:4] == (mode, size, mtime, ino)
+    for it in org.items(pid):
+        if it["status"] == "done":
+            assert os.stat(it["dest_path"]).st_ino == os.stat(it["source_path"]).st_ino
+
+
+def test_non_anime_never_planned(db, settings, scanned):
+    src, dest, manifest = scanned
+    org = Organizer(db, settings)
+    pid = org.create_plan(PlanOptions(destination=str(dest), template="title",
+                                      include_classes=["anime", "probable", "uncertain"]))
+    non_anime = [str(src / p) for p, e in manifest.items() if e["classification"] == "non_anime"]
+    for it in org.items(pid):
+        assert not any(it["source_path"] == p or it["source_path"].startswith(p + "/") for p in non_anime)
+
+
+def test_incomplete_downloads_not_imported(db, settings, scanned):
+    src, dest, _ = scanned
+    org = Organizer(db, settings)
+    pid = org.create_plan(PlanOptions(destination=str(dest)))
+    for it in org.items(pid):
+        if it["source_path"].endswith((".part", ".!qB")):
+            assert it["status"] == "blocked"
+
+
+def test_move_refused_for_unknown_torrent_ownership(db, settings, scanned):
+    src, dest, _ = scanned
+    org = Organizer(db, settings)
+    pid = org.create_plan(PlanOptions(destination=str(dest), strategy="move"))
+    items = org.items(pid)
+    assert items and all(i["status"] in ("blocked", "skipped") for i in items)
+    assert org.approve(pid) == 0
+
+
+def test_collision_never_overwrites(db, settings, scanned):
+    src, dest, _ = scanned
+    org = Organizer(db, settings)
+    pid = org.create_plan(PlanOptions(destination=str(dest)))
+    first = next(i for i in org.items(pid) if i["status"] == "pending")
+    Path(first["dest_path"]).parent.mkdir(parents=True, exist_ok=True)
+    Path(first["dest_path"]).write_bytes(b"precious user file")
+    pid2 = org.create_plan(PlanOptions(destination=str(dest)))
+    clash = next(i for i in org.items(pid2) if i["dest_path"] == first["dest_path"])
+    assert clash["conflict"]
+    # even if forced through the executor, it refuses
+    org.approve(pid)
+    org.apply(pid)
+    assert Path(first["dest_path"]).read_bytes() == b"precious user file"
+
+
+def test_rollback_restores_state(db, settings, scanned):
+    src, dest, _ = scanned
+    before_src = snapshot(src)
+    org = Organizer(db, settings)
+    pid = org.create_plan(PlanOptions(destination=str(dest)))
+    org.approve(pid, safe_only=True)
+    org.apply(pid)
+    assert any(dest.iterdir())
+    res = rollback(db, plan_id=pid)
+    assert res.failed == 0
+    assert list(dest.iterdir()) == []
+    assert snapshot(src) == before_src
+
+
+def test_rollback_refuses_when_original_gone(db, settings, tmp_path):
+    src = tmp_path / "s"
+    src.mkdir()
+    f = src / "a.mkv"
+    f.write_bytes(b"data")
+    dest = tmp_path / "d"
+    dest.mkdir()
+    ex = Executor(db, dest_root=str(dest))
+    ex.run(FileOp("hardlink", str(f), str(dest / "a.mkv")))
+    f.unlink()  # user deleted the torrent; the library link is the only copy now
+    res = rollback(db, batch=ex.batch)
+    assert res.failed == 1
+    assert (dest / "a.mkv").read_bytes() == b"data"
+
+
+def test_copy_and_move_verified(db, settings, tmp_path):
+    src = tmp_path / "s"
+    src.mkdir()
+    f = src / "a.mkv"
+    f.write_bytes(os.urandom(300_000))
+    data = f.read_bytes()
+    dest = tmp_path / "d"
+    dest.mkdir()
+    ex = Executor(db, dest_root=str(dest), verify_hash=True)
+    ex.run(FileOp("copy", str(f), str(dest / "copy.mkv")))
+    assert (dest / "copy.mkv").read_bytes() == data and f.exists()
+    ex.run(FileOp("move", str(f), str(dest / "moved.mkv")))
+    assert (dest / "moved.mkv").read_bytes() == data and not f.exists()
+    rollback(db, batch=ex.batch)
+    assert f.read_bytes() == data
+    assert not (dest / "moved.mkv").exists() and not (dest / "copy.mkv").exists()
+
+
+def test_source_changed_since_plan_refused(db, tmp_path):
+    src = tmp_path / "s"
+    src.mkdir()
+    f = src / "a.mkv"
+    f.write_bytes(b"one")
+    st = f.stat()
+    f.write_bytes(b"three")
+    dest = tmp_path / "d"
+    dest.mkdir()
+    ex = Executor(db, dest_root=str(dest))
+    with pytest.raises(UnsafeOperation):
+        ex.run(FileOp("hardlink", str(f), str(dest / "a.mkv"), expect_size=st.st_size))
+    assert not (dest / "a.mkv").exists()
+
+
+def test_crash_recovery_removes_only_temp(db, tmp_path):
+    src = tmp_path / "s"
+    src.mkdir()
+    f = src / "a.mkv"
+    f.write_bytes(b"payload")
+    dest = tmp_path / "d"
+    dest.mkdir()
+    from animehound.fsops import TMP_PREFIX, Journal
+    tmp = dest / f"{TMP_PREFIX}deadbeef"
+    tmp.write_bytes(b"pay")  # half-written copy from a "crash"
+    Journal(db).intent("copy", str(f), str(dest / "a.mkv"), batch="x", src_st=f.stat(), tmp=str(tmp))
+    msgs = recover_interrupted(db)
+    assert not tmp.exists() and f.read_bytes() == b"payload"
+    assert db.scalar("SELECT state FROM op_journal") == "abandoned"
+    assert msgs
+
+
+def test_path_traversal_blocked(tmp_path):
+    with pytest.raises(UnsafeOperation):
+        safe_join(str(tmp_path), "..", "etc")
+    assert "/" not in sanitize_component("a/../../b")
+    assert sanitize_component("..") == "_"
+    assert sanitize_component(".hidden").startswith("_")
+    assert sanitize_component('a:b?', windows_safe=True) == "a_b_"
+    assert validate_template("{title}/../{year}")
+    assert validate_template("{title.__class__}")
+    assert render_template("{title} ({year})", {"title": "ようこそ/x", "year": None}) == ["ようこそ∕x"]
+
+
+def test_capabilities_same_fs(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    caps = detect_capabilities(str(tmp_path / "a"), str(tmp_path / "b"))
+    assert caps.same_device and caps.hardlink
+
+
+def test_mixed_torrent_only_anime_files(db, settings, tmp_path):
+    src = tmp_path / "t"
+    manifest = build_mixed_torrent(src)
+    dest = tmp_path / "Anime"
+    dest.mkdir()
+    sc = Scanner(db, settings)
+    sc.add_root(str(src))
+    sc.scan()
+    db.execute("UPDATE releases SET user_class='anime'")
+    org = Organizer(db, settings)
+    pid = org.create_plan(PlanOptions(destination=str(dest), template="preserve"))
+    for it in org.items(pid):
+        assert it["source_path"].rsplit(".", 1)[-1].lower() in {"mkv", "mp4", "avi", "ass", "srt", "ssa",
+                                                                 "mka", "ttf", "otf"}
