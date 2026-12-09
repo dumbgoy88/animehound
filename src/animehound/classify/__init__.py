@@ -84,7 +84,8 @@ def composition_category(f: ReleaseFacts) -> str | None:
 
 
 def classify(facts: ReleaseFacts, matches: list[MatchCandidate],
-             meta: dict[int, dict], policy: ClassificationPolicy) -> Classification:
+             meta: dict[int, dict], policy: ClassificationPolicy,
+             extra: list[tuple[float, str]] | None = None) -> Classification:
     """``meta`` maps anime_id -> {origin_country, franchise_id, format}."""
     reasons: list[str] = []
     pr = facts.parsed
@@ -168,6 +169,11 @@ def classify(facts: ReleaseFacts, matches: list[MatchCandidate],
             score -= 0.6
             reasons.append(f"ambiguous with '{second.title}'")
 
+    for w, why in extra or []:
+        score += w
+        reasons.append(why)
+        if w < 0 and category == "anime":
+            category = "live_action" if "live" in why else "western_animation" if "outside Japan" in why else category
     conf = _sigmoid(score - 1.2)
     if conf >= policy.confirmed_threshold:
         cls = ANIME

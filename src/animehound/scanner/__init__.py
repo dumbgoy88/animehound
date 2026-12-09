@@ -442,8 +442,38 @@ class Scanner:
             if r:
                 meta[m.anime_id] = dict(r)
         verdict = classify(facts, matches, meta, self.settings.classification)
+        top = matches[0].score if matches else 0.0
+        if (facts.video_count and top < 0.9 and verdict.cls in ("anime", "probable", "uncertain")
+                and facts.parsed.title):
+            ev = self._external_evidence(facts.parsed.title, facts.parsed.year)
+            if ev:
+                verdict = classify(facts, matches, meta, self.settings.classification, extra=[ev])
         fid = meta.get(verdict.anime_id, {}).get("franchise_id") if verdict.anime_id else None
         return apply_rules(rules, verdict, facts.path, fid)
+
+    _pm = None
+    _pm_checked = False
+
+    def _external_evidence(self, title: str, year: int | None):
+        """Optional TMDB check (only with a configured key, only for weak catalog
+        matches; sends the normalized title + year, never paths)."""
+        if not self._pm_checked:
+            self._pm_checked = True
+            try:
+                from ..config import load_secrets
+                creds = (load_secrets().get("providers") or {}).get("tmdb") or {}
+                if creds and not self.settings.providers.offline_only:
+                    from ..providers.manager import ProviderManager
+                    self._pm = ProviderManager(self.db, self.settings)
+            except Exception:
+                self._pm = None
+        if self._pm is None:
+            return None
+        try:
+            from ..providers.tmdb import tmdb_non_anime_evidence
+            return tmdb_non_anime_evidence(self._pm.tmdb_lookup(title, year))
+        except Exception:
+            return None
 
     def _upsert_files(self, release_id: int, root_id: int, rel: ReleaseEntry, now: float) -> None:
         keep = set()
