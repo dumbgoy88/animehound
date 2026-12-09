@@ -1,0 +1,723 @@
+"""Command-line interface.
+
+Commands that change files require an explicit plan id *and* confirmation
+(``--yes`` for non-interactive use). Scanning and planning never modify
+media.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+from rich.console import Console
+from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
+from rich.table import Table
+
+from ..core import App, env_display_available, setup_logging
+
+con = Console()
+err = Console(stderr=True)
+
+
+def human(n: float | int | None) -> str:
+    if n is None:
+        return "-"
+    n = float(n)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if abs(n) < 1024 or unit == "TiB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return str(n)
+
+
+def confirm(msg: str, assume_yes: bool) -> bool:
+    if assume_yes:
+        return True
+    if not sys.stdin.isatty():
+        err.print("[red]Refusing: confirmation required (use --yes for non-interactive runs).[/red]")
+        return False
+    return con.input(f"{msg} [y/N] ").strip().lower() in ("y", "yes")
+
+
+# ---------------------------------------------------------------- commands
+
+def cmd_doctor(app: App, a) -> int:
+    from ..fsops import read_mounts
+    from ..library.media import ffprobe_available
+    t = Table(title="AnimeHound doctor", show_lines=False)
+    t.add_column("Check")
+    t.add_column("Status")
+    t.add_row("Python", sys.version.split()[0])
+    import sqlite3
+    t.add_row("SQLite", f"{sqlite3.sqlite_version} (FTS5 ok)")
+    t.add_row("Config", str(app.paths.config_file))
+    t.add_row("Database", f"{app.paths.db_file} ({human(app.paths.db_file.stat().st_size) if app.paths.db_file.exists() else 'new'})")
+    t.add_row("Catalog", f"{app.db.scalar('SELECT count(*) FROM anime')} entries "
+                         f"(offline db {app.db.kv_get('catalog.offline_db.last_update', 'not imported')})")
+    t.add_row("ffprobe", "found" if ffprobe_available() else "[yellow]missing (pacman -S ffmpeg)[/yellow]")
+    import shutil
+    t.add_row("mpv", "found" if shutil.which("mpv") else "not found")
+    for r in app.scanner().roots():
+        from ..scanner import root_available
+        ok, why = root_available(r["path"], r["device_id"])
+        t.add_row(f"root [{r['kind']}]", f"{r['path']} — {'[green]ok[/green]' if ok else f'[red]{why}[/red]'}")
+    for c in app.settings.torrent_clients:
+        t.add_row(f"torrent client {c.name}", c.kind + (" (disabled)" if not c.enabled else ""))
+    t.add_row("GUI display", "available" if env_display_available() else "none (TUI/CLI only)")
+    rec = app.db.kv_get("recovery.last_messages")
+    if rec:
+        t.add_row("crash recovery", "; ".join(rec)[:200])
+    t.add_row("mounts", str(len(read_mounts())))
+    con.print(t)
+    return 0
+
+
+def cmd_catalog(app: App, a) -> int:
+    if a.action == "update":
+        with Progress(TextColumn("{task.description}"), BarColumn(), TimeElapsedColumn(), console=con) as p:
+            task = p.add_task("Importing offline anime database", total=None)
+            stats = app.update_catalog(progress=lambda i, n: p.update(task, completed=i, total=n), source=a.file)
+        con.print(stats)
+    elif a.action == "info":
+        con.print({"entries": app.db.scalar("SELECT count(*) FROM anime"),
+                   "offline_db": app.db.kv_get("catalog.offline_db.last_update"),
+                   "license": app.db.kv_get("catalog.offline_db.license"),
+                   "enriched_anilist": app.db.scalar("SELECT count(*) FROM anime_enrichment WHERE provider='anilist' "
+                                                     "AND status='ok'"),
+                   "with_popularity": app.db.scalar("SELECT count(*) FROM anime WHERE popularity IS NOT NULL"),
+                   "community_edges": app.db.scalar("SELECT count(*) FROM anime_recs")})
+    elif a.action == "search":
+        t = Table("id", "title", "year", "format", "score")
+        for r in app.library.search_catalog(" ".join(a.query)):
+            t.add_row(str(r["id"]), r["title"], str(r["year"] or ""), r["format"] or "", f"{r['score']:.2f}")
+        con.print(t)
+    return 0
+
+
+def cmd_roots(app: App, a) -> int:
+    sc = app.scanner()
+    if a.action == "add":
+        for p in a.paths:
+            rid = sc.add_root(p, a.kind)
+            con.print(f"added root {rid}: {os.path.abspath(p)} ({a.kind})")
+    elif a.action == "remove":
+        sc.remove_root(a.id)
+        con.print("removed (database only; files untouched)")
+    else:
+        t = Table("id", "kind", "path", "enabled", "last available")
+        for r in sc.roots():
+            t.add_row(str(r["id"]), r["kind"], r["path"], "yes" if r["enabled"] else "no",
+                      time.strftime("%Y-%m-%d %H:%M", time.localtime(r["last_available"])) if r["last_available"] else "-")
+        con.print(t)
+    return 0
+
+
+def cmd_scan(app: App, a) -> int:
+    if not app.catalog_ready():
+        con.print("Catalog empty — importing the offline anime database first…")
+        app.ensure_catalog()
+    sc = app.scanner()
+    if a.paths:
+        for p in a.paths:
+            sc.add_root(p, a.kind)
+    if not sc.roots():
+        err.print("No library roots configured. Use: animehound scan PATH  (or: animehound roots add PATH)")
+        return 2
+    if app.settings.torrent_clients:
+        rep = app.torrents().sync()
+        if not a.quiet:
+            con.print(f"torrent clients: {rep}")
+    cancel = threading.Event()
+    ids = [r["id"] for r in sc.roots() if not a.paths or r["path"] in {os.path.abspath(p).rstrip('/') for p in a.paths}]
+    try:
+        if a.quiet:
+            sid, stats = sc.scan(ids, cancel=cancel, force=a.force)
+        else:
+            with Progress(TextColumn("{task.description}"), BarColumn(), TextColumn("{task.completed}/{task.total}"),
+                          TimeElapsedColumn(), console=con) as p:
+                task = p.add_task("Scanning", total=None)
+                sid, stats = sc.scan(ids, cancel=cancel, force=a.force,
+                                     progress=lambda i, n, name: p.update(task, completed=i, total=n,
+                                                                          description=f"Scanning {name[:40]}"))
+    except KeyboardInterrupt:
+        cancel.set()
+        err.print("cancelled — resume with: animehound scan --resume")
+        return 130
+    if app.settings.torrent_clients:
+        app.torrents().link_releases()
+    if not a.quiet:
+        con.print(f"scan #{sid}: {stats.releases_seen} releases ({stats.releases_new} new, "
+                  f"{stats.releases_changed} changed, {stats.releases_unchanged} unchanged, "
+                  f"{stats.releases_missing} gone)")
+        con.print("by class: " + ", ".join(f"{k}={v}" for k, v in sorted(stats.by_class.items())))
+        for u in stats.roots_unavailable:
+            con.print(f"[yellow]unavailable root: {u} (entries kept, marked unavailable)[/yellow]")
+        n = app.db.scalar("SELECT count(*) FROM releases WHERE review_state='needs_review'")
+        if n:
+            con.print(f"{n} release(s) need review: animehound review")
+    return 0
+
+
+def cmd_review(app: App, a) -> int:
+    lib = app.library
+    if a.confirm_all_probable:
+        rows = lib.review_queue(classes=["probable"])
+        lib.confirm_releases([r["id"] for r in rows])
+        con.print(f"confirmed {len(rows)} probable releases")
+        return 0
+    if a.set_anime is not None:
+        lib.correct_release(a.release, anime_id=a.set_anime)
+    elif a.set_class:
+        lib.correct_release(a.release, cls=a.set_class)
+    elif a.confirm:
+        lib.confirm_releases(a.release)
+    if a.release:
+        con.print("updated")
+        return 0
+    rows = lib.review_queue(classes=a.classes or None, states=("needs_review",) if not a.all else ())
+    t = Table("id", "class", "conf", "release", "match", "reasons")
+    for r in rows[: a.limit]:
+        t.add_row(str(r["id"]), r["eff_class"], f"{r['auto_confidence']:.2f}", r["name"][:60],
+                  f"{r['anime_title'] or '-'} ({r['anime_year'] or '?'})", "; ".join(r["reasons"][:2])[:80])
+    con.print(t)
+    con.print(f"{len(rows)} shown. Fix with: animehound review --release ID --set-anime ANIME_ID | "
+              f"--set-class non_anime | --confirm")
+    return 0
+
+
+def cmd_organize(app: App, a) -> int:
+    from ..organize.planner import PlanOptions
+    org = app.organizer()
+    if a.apply:
+        if a.plan_id is None:
+            err.print("--apply requires --plan-id (generate one with --dry-run)")
+            return 2
+        s = org.summary(a.plan_id)
+        if a.approve_safe:
+            con.print(f"approved {org.approve(a.plan_id, safe_only=True)} safe items")
+        if a.approve_all:
+            con.print(f"approved {org.approve(a.plan_id)} items (including copies/moves)")
+        n = app.db.scalar("SELECT count(*) FROM plan_items WHERE plan_id=? AND status='approved'", (a.plan_id,))
+        ops = {r[0]: r[1] for r in app.db.query("SELECT operation, count(*) FROM plan_items WHERE plan_id=? AND "
+                                                 "status='approved' GROUP BY 1", (a.plan_id,))}
+        extra = app.db.scalar("SELECT sum(extra_bytes) FROM plan_items WHERE plan_id=? AND status='approved'",
+                              (a.plan_id,))
+        if not n:
+            err.print("Nothing approved. Use --approve-safe (hardlinks/reflinks/symlinks) or --approve-all.")
+            return 1
+        con.print(f"Plan {a.plan_id}: {n} approved operations {ops}; additional storage {human(extra)}")
+        if not confirm("Apply these filesystem operations?", a.yes):
+            return 1
+        with Progress(TextColumn("{task.description}"), BarColumn(), TextColumn("{task.completed}/{task.total}"),
+                      console=con) as p:
+            task = p.add_task("Applying", total=n)
+            res = org.apply(a.plan_id, progress=lambda i, t, s: p.update(task, completed=i, total=t),
+                            log=lambda m: con.print(m))
+        con.print(res)
+        con.print(f"Undo with: animehound rollback --plan-id {a.plan_id}")
+        return 0 if res["failed"] == 0 else 1
+    dest = a.dest or app.settings.organization.destination
+    if not dest:
+        err.print("No destination. Use --dest /path/to/Anime (or set it in settings).")
+        return 2
+    opts = PlanOptions(destination=dest, template=a.template or app.settings.organization.template,
+                       strategy=a.strategy or app.settings.organization.strategy,
+                       rename_files=a.rename, naming_convention=a.naming or app.settings.organization.naming_convention,
+                       include_classes=["anime", "probable"] if a.include_probable else ["anime"],
+                       verify_hash=a.verify_hash)
+    pid = org.create_plan(opts)
+    items = org.items(pid)
+    s = org.summary(pid)
+    t = Table("id", "op", "status", "source", "→ destination", "notes", show_lines=False)
+    shown = 0
+    for it in items:
+        if shown >= a.limit:
+            break
+        notes = "; ".join(json.loads(it["warnings"] or "[]") + ([it["conflict"]] if it["conflict"] else []))
+        t.add_row(str(it["id"]), it["operation"], it["status"], it["source_path"][-60:],
+                  os.path.relpath(it["dest_path"], dest) if it["dest_path"] else "-", notes[:70])
+        shown += 1
+    con.print(t)
+    con.print(f"[bold]Plan {pid}[/bold] (dry run, nothing changed): {s['files']} files in {s['releases']} releases, "
+              f"{human(s['bytes'])}; ops {s['by_op']}; additional storage {human(s['extra_bytes'])}; "
+              f"conflicts {s['conflicts']}; blocked {s['blocked']}; seeding affected {s['seeding_affected']}")
+    for w in s.get("warnings", []):
+        con.print(f"[yellow]{w}[/yellow]")
+    if a.manifest:
+        Path(a.manifest).write_text(json.dumps({"plan": pid, "summary": s, "items": items}, indent=2, default=str))
+        con.print(f"manifest written to {a.manifest}")
+    con.print(f"Apply safe operations: animehound organize --apply --plan-id {pid} --approve-safe")
+    return 0
+
+
+def cmd_operations(app: App, a) -> int:
+    if a.plan_id:
+        t = Table("id", "op", "state", "source", "dest", "error")
+        for r in app.db.query("SELECT * FROM op_journal WHERE plan_id=? ORDER BY id", (a.plan_id,)):
+            t.add_row(str(r["id"]), r["op"], r["state"], (r["source"] or "")[-50:], r["dest"][-50:], (r["error"] or "")[:40])
+        con.print(t)
+        return 0
+    t = Table("plan", "created", "status", "destination", "strategy", "items", "done", "failed")
+    for r in app.db.query("SELECT p.*, (SELECT count(*) FROM plan_items i WHERE i.plan_id=p.id) n, "
+                          "(SELECT count(*) FROM plan_items i WHERE i.plan_id=p.id AND status='done') d, "
+                          "(SELECT count(*) FROM plan_items i WHERE i.plan_id=p.id AND status='failed') f "
+                          "FROM plans p ORDER BY id DESC LIMIT ?", (a.limit,)):
+        t.add_row(str(r["id"]), time.strftime("%Y-%m-%d %H:%M", time.localtime(r["created_at"])), r["status"],
+                  r["destination"], r["strategy"], str(r["n"]), str(r["d"]), str(r["f"]))
+    con.print(t)
+    return 0
+
+
+def cmd_rollback(app: App, a) -> int:
+    from ..fsops import rollback
+    if a.plan_id is None and a.batch is None:
+        err.print("specify --plan-id or --batch")
+        return 2
+    preview = rollback(app.db, plan_id=a.plan_id, batch=a.batch, dry_run=True)
+    for m in preview.messages[:50]:
+        con.print("  " + m)
+    con.print(f"{preview.rolled_back} operations can be undone, {preview.failed} cannot (left untouched).")
+    if not preview.rolled_back or not confirm("Undo these operations?", a.yes):
+        return 1
+    res = rollback(app.db, plan_id=a.plan_id, batch=a.batch)
+    con.print(f"rolled back {res.rolled_back}, failed {res.failed}")
+    if a.plan_id:
+        app.db.execute("UPDATE plans SET status='rolled_back' WHERE id=?", (a.plan_id,))
+        app.db.execute("UPDATE plan_items SET status='rolled_back' WHERE plan_id=? AND status='done'", (a.plan_id,))
+    return 0 if res.failed == 0 else 1
+
+
+def cmd_duplicates(app: App, a) -> int:
+    from ..library.collection import Duplicates
+    d = Duplicates(app.db)
+    groups = d.logical()
+    con.print(f"[bold]Same anime in multiple releases ({len(groups)})[/bold]")
+    for g in groups[: a.limit]:
+        con.print(f"• {g.title}")
+        for r in d.compare([x["id"] for x in g.releases]):
+            con.print(f"    {r['name'][:70]}  {r['resolution'] or '?'} {r['video_codec'] or ''} {r['source'] or ''} "
+                      f"{human(r['size'])} eps={r['episode_count']}")
+    hl = d.hardlink_groups()
+    con.print(f"[bold]Hardlinked paths (one physical copy each): {len(hl)}[/bold]")
+    if a.physical:
+        ident = d.identical_files(full_hash=a.full_hash)
+        con.print(f"[bold]Physically duplicated files: {len(ident)} groups, "
+                  f"{human(sum(g.reclaimable_bytes for g in ident))} reclaimable[/bold]")
+        for g in ident[: a.limit]:
+            con.print("  " + " | ".join(f["path"] for f in g.files))
+    con.print("Nothing was deleted. Duplicate cleanup is a separate, explicitly approved workflow.")
+    return 0
+
+
+def cmd_rate(app: App, a) -> int:
+    lib = app.library
+    ids = a.anime
+    if a.rating is not None:
+        lib.set_rating(ids, a.rating)
+    if a.status:
+        lib.set_status(ids, a.status)
+    if a.favorite:
+        lib.set_favorite(ids, True)
+    for t in a.tag or []:
+        neg = t.startswith("-")
+        tid = lib.create_tag(t.lstrip("-+"))
+        lib.tag(ids, tid, -1 if neg else 1)
+    for k in a.feedback or []:
+        for i in ids:
+            lib.feedback(i, k)
+    con.print(f"updated {len(ids)} anime")
+    return 0
+
+
+def cmd_library(app: App, a) -> int:
+    from ..library import EntryFilter
+    rows = app.library.entries(EntryFilter(text=a.search, status=a.status, sort=a.sort, limit=a.limit,
+                                           owned=True if a.owned else None))
+    t = Table("id", "title", "year", "fmt", "eps", "status", "rating", "★", "releases")
+    for r in rows:
+        t.add_row(str(r["id"]), r["title"][:50], str(r["year"] or ""), r["format"] or "", str(r["episodes"] or ""),
+                  r["status"] or "", f"{r['rating']:g}" if r["rating"] is not None else "", "★" if r["favorite"] else "",
+                  str(r["n_releases"] or 0))
+    con.print(t)
+    return 0
+
+
+def cmd_recommend(app: App, a) -> int:
+    from ..recommend.engine import RecParams
+    p = RecParams(mode=a.mode, count=a.count, seed=a.seed, seed_anime=a.like or [], mood_tags=a.mood or [],
+                  decades=a.decade or [], obscurity=a.obscurity, formats=a.format or [],
+                  year_min=a.year_min, year_max=a.year_max, min_score=a.min_score,
+                  include_owned_unwatched=a.include_owned, profiles=a.profile or [], diversity=a.diversity,
+                  name=a.name)
+    res = app.recommender().run(p)
+    if a.json:
+        print(json.dumps({"run_id": res.run_id, "note": res.note, "items": res.items}, ensure_ascii=False, indent=1))
+        return 0
+    for it in res.items:
+        ex = it["explanation"]
+        con.print(f"[bold]{it['rank']:>4}. {it['title']}[/bold] ({it['year'] or '?'}, {it['format']}) "
+                  f"[dim]match {it['score']:.2f} · id {it['anime_id']}[/dim]")
+        for r in ex["reasons"][:3]:
+            con.print(f"        • {r}")
+        if a.verbose and ex["mismatches"]:
+            con.print(f"        [yellow]⚠ {'; '.join(ex['mismatches'])}[/yellow]")
+    if res.note:
+        con.print(f"[yellow]{res.note}[/yellow]")
+    con.print(f"[dim]run #{res.run_id}. Scores are heuristic match scores, not probabilities. "
+              f"Review quickly in the TUI: animehound-tui[/dim]")
+    return 0
+
+
+def cmd_export(app: App, a) -> int:
+    from ..exports.service import export
+    out = export(app, a.what, a.format, a.output, run_id=a.run_id, plan_id=a.plan_id)
+    con.print(f"wrote {out}")
+    return 0
+
+
+def cmd_import(app: App, a) -> int:
+    from ..exports.service import import_list
+    n = import_list(app, a.file, a.format)
+    con.print(f"imported {n} entries")
+    return 0
+
+
+def cmd_enrich(app: App, a) -> int:
+    from ..providers.manager import ProviderManager
+    pm = ProviderManager(app.db, app.settings)
+    if a.popularity:
+        con.print("Fetching popularity for the catalog from AniList (rate limited; this can take a while)…")
+        con.print(pm.enrich_popularity_bulk(limit=a.limit))
+        return 0
+    ids = a.anime or [r[0] for r in app.db.query(
+        "SELECT DISTINCT a FROM (SELECT eff_anime_id a FROM release_effective WHERE eff_anime_id IS NOT NULL "
+        "UNION SELECT anime_id FROM user_anime)")]
+    con.print(pm.enrich(ids[: a.limit] if a.limit else ids, force=a.force))
+    return 0
+
+
+def cmd_torrents(app: App, a) -> int:
+    tm = app.torrents()
+    if a.action == "sync":
+        con.print(tm.sync())
+    elif a.action == "list":
+        t = Table("client", "name", "state", "progress", "content path")
+        for r in app.db.query("SELECT * FROM torrents ORDER BY name LIMIT ?", (a.limit,)):
+            t.add_row(r["client"], r["name"][:50], r["state"], f"{r['progress']:.0%}", r["content_path"][-50:])
+        con.print(t)
+    elif a.action == "add-client":
+        from ..config import TorrentClientConfig, save_secrets
+        app.settings.torrent_clients.append(TorrentClientConfig(name=a.name, kind=a.kind, url=a.url,
+                                                                username=a.username))
+        app.save_settings()
+        if a.password_stdin:
+            sec = app.secrets
+            sec.setdefault("torrent_clients", {})[a.name] = {"password": sys.stdin.readline().rstrip("\n")}
+            save_secrets(sec, app.paths)
+        con.print(f"added client {a.name}; test with: animehound torrents sync")
+    return 0
+
+
+def cmd_profiles(app: App, a) -> int:
+    from ..recommend.engine import refresh_clusters
+    if a.refresh:
+        for c in refresh_clusters(app.db):
+            con.print(f"[bold]{c['name']}[/bold] ({c['size']}): {', '.join(c['members'])}")
+    t = Table("id", "name", "kind")
+    for r in app.db.query("SELECT id, name, kind FROM taste_profiles ORDER BY kind, name"):
+        t.add_row(str(r["id"]), r["name"], r["kind"])
+    con.print(t)
+    return 0
+
+
+def cmd_completeness(app: App, a) -> int:
+    from ..library.collection import franchise_gaps, incomplete_series
+    for c in incomplete_series(app.db)[: a.limit]:
+        miss = c["missing"] or c["possibly_missing"]
+        label = "missing" if c["confident"] else "possibly missing"
+        con.print(f"• {c['title']}: {c['present']}/{c['expected']} — {label}: "
+                  f"{', '.join(str(int(m)) for m in miss[:20])}{'…' if len(miss) > 20 else ''}"
+                  + (f" [dim]({'; '.join(c['notes'])})[/dim]" if c["notes"] else ""))
+    if a.franchises:
+        for g in franchise_gaps(app.db)[: a.limit]:
+            con.print(f"[bold]{g['have'][0]}[/bold] franchise — not owned: "
+                      + ", ".join(f"{m['title']} ({m['year'] or '?'} {m['format']})" for m in g["missing"][:8]))
+    return 0
+
+
+def cmd_watch(app: App, a) -> int:
+    from ..tasks.watcher import Watcher
+    w = Watcher(app)
+    con.print(f"watching {len(app.scanner().roots())} roots (mode: {app.settings.automation_mode}); Ctrl+C to stop")
+    try:
+        w.run_forever(interval=a.interval, once=a.once, log=lambda m: con.print(m))
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+def cmd_backup(app: App, a) -> int:
+    from ..db import backup_db, restore_db
+    if a.restore:
+        if not confirm(f"Restore database from {a.restore}? (current DB is kept as a backup)", a.yes):
+            return 1
+        restore_db(a.restore, app.paths)
+        con.print("restored")
+    else:
+        con.print(f"backup written: {backup_db(app.db, app.paths)}")
+    return 0
+
+
+def cmd_probe(app: App, a) -> int:
+    from ..library.media import ffprobe_available, probe_files
+    if not ffprobe_available():
+        err.print("ffprobe not found (sudo pacman -S ffmpeg)")
+        return 1
+    with Progress(console=con) as p:
+        t = p.add_task("ffprobe", total=None)
+        n = probe_files(app.db, progress=lambda i, n: p.update(t, completed=i, total=n))
+    con.print(f"inspected {n} files")
+    return 0
+
+
+def cmd_play(app: App, a) -> int:
+    from ..library.media import PlayerSession, mark_watched_by_path, next_unwatched
+    f = next_unwatched(app.db, a.anime)
+    if not f:
+        err.print("no playable unwatched episode found")
+        return 1
+    PlayerSession(app.settings, on_watched=lambda p: mark_watched_by_path(app.db, p)).play([f["path"]])
+    con.print(f"playing {f['path']}")
+    return 0
+
+
+def cmd_setup(app: App, a) -> int:
+    from .setup import run_setup
+    return run_setup(app, con)
+
+
+def cmd_ai(app: App, a) -> int:
+    from ..ai import AIClient, nl_query
+    q = " ".join(a.query)
+    res = nl_query(app, q, use_llm=not a.no_llm)
+    con.print(f"[dim]interpreted as: {res['params']}[/dim]")
+    for it in res["items"][:a.limit]:
+        con.print(f"• {it['title']} ({it.get('year') or '?'}, {it.get('format')})"
+                  + (f" — {it['explanation']['reasons'][0]}" if it.get("explanation") else ""))
+    if res.get("note"):
+        con.print(f"[yellow]{res['note']}[/yellow]")
+    return 0
+
+
+# ---------------------------------------------------------------- parser
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="animehound", description="Anime library manager and discovery engine")
+    p.add_argument("-v", "--verbose", action="store_true")
+    sub = p.add_subparsers(dest="cmd")
+
+    s = sub.add_parser("doctor", help="check environment and configuration")
+    s.set_defaults(fn=cmd_doctor)
+    s = sub.add_parser("setup", help="guided first-run setup")
+    s.set_defaults(fn=cmd_setup)
+
+    s = sub.add_parser("catalog", help="offline catalog management")
+    s.add_argument("action", choices=["update", "info", "search"])
+    s.add_argument("query", nargs="*")
+    s.add_argument("--file", help="import from a local anime-offline-database JSON instead of downloading")
+    s.set_defaults(fn=cmd_catalog)
+
+    s = sub.add_parser("roots", help="manage library roots")
+    s.add_argument("action", choices=["list", "add", "remove"], nargs="?", default="list")
+    s.add_argument("paths", nargs="*")
+    s.add_argument("--kind", default="torrent", choices=["torrent", "media", "incoming", "library"])
+    s.add_argument("--id", type=int)
+    s.set_defaults(fn=cmd_roots)
+
+    s = sub.add_parser("scan", help="scan library roots (read-only)")
+    s.add_argument("paths", nargs="*", help="optional roots to add and scan")
+    s.add_argument("--kind", default="torrent", choices=["torrent", "media", "incoming", "library"])
+    s.add_argument("--all", action="store_true", help="scan all roots (default)")
+    s.add_argument("--force", action="store_true", help="re-classify unchanged releases too")
+    s.add_argument("--quiet", action="store_true")
+    s.set_defaults(fn=cmd_scan)
+
+    s = sub.add_parser("review", help="classification review queue")
+    s.add_argument("--release", type=int, nargs="*", default=[])
+    s.add_argument("--set-anime", type=int)
+    s.add_argument("--set-class", choices=["anime", "non_anime", "ignored", "uncertain"])
+    s.add_argument("--confirm", action="store_true")
+    s.add_argument("--confirm-all-probable", action="store_true")
+    s.add_argument("--classes", nargs="*")
+    s.add_argument("--all", action="store_true")
+    s.add_argument("--limit", type=int, default=100)
+    s.set_defaults(fn=cmd_review)
+
+    s = sub.add_parser("organize", help="plan (dry run) or apply library organization")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--dry-run", action="store_true", default=True)
+    g.add_argument("--apply", action="store_true")
+    s.add_argument("--plan-id", type=int)
+    s.add_argument("--dest")
+    s.add_argument("--template", help="preset (preserve/title/franchise/format/era/season) or template string")
+    s.add_argument("--strategy", choices=["auto", "hardlink", "reflink", "copy", "symlink", "move", "catalog", "relocate"])
+    s.add_argument("--rename", action="store_true")
+    s.add_argument("--naming", choices=["plain", "jellyfin", "plex", "kodi"])
+    s.add_argument("--include-probable", action="store_true")
+    s.add_argument("--verify-hash", action="store_true")
+    s.add_argument("--approve-safe", action="store_true")
+    s.add_argument("--approve-all", action="store_true")
+    s.add_argument("--manifest", help="write the plan manifest JSON here")
+    s.add_argument("--limit", type=int, default=60)
+    s.add_argument("-y", "--yes", action="store_true")
+    s.set_defaults(fn=cmd_organize)
+
+    s = sub.add_parser("operations", help="operation history")
+    s.add_argument("--plan-id", type=int)
+    s.add_argument("--limit", type=int, default=30)
+    s.set_defaults(fn=cmd_operations)
+
+    s = sub.add_parser("rollback", help="undo applied operations (verified)")
+    s.add_argument("--plan-id", type=int)
+    s.add_argument("--batch")
+    s.add_argument("-y", "--yes", action="store_true")
+    s.set_defaults(fn=cmd_rollback)
+
+    s = sub.add_parser("duplicates", help="duplicate releases and files (report only)")
+    s.add_argument("--physical", action="store_true", help="also look for physically duplicated files")
+    s.add_argument("--full-hash", action="store_true")
+    s.add_argument("--limit", type=int, default=50)
+    s.set_defaults(fn=cmd_duplicates)
+
+    s = sub.add_parser("library", help="list library entries")
+    s.add_argument("--search")
+    s.add_argument("--status")
+    s.add_argument("--owned", action="store_true")
+    s.add_argument("--sort", default="title")
+    s.add_argument("--limit", type=int, default=100)
+    s.set_defaults(fn=cmd_library)
+
+    s = sub.add_parser("rate", help="rate / tag / give feedback")
+    s.add_argument("anime", type=int, nargs="+")
+    s.add_argument("--rating", type=float)
+    s.add_argument("--status", choices=["watching", "completed", "on_hold", "dropped", "plan_to_watch"])
+    s.add_argument("--favorite", action="store_true")
+    s.add_argument("--tag", action="append", help="personal tag; prefix with - for negative")
+    s.add_argument("--feedback", action="append")
+    s.set_defaults(fn=cmd_rate)
+
+    s = sub.add_parser("recommend", help="generate recommendations")
+    s.add_argument("--mode", default="general", choices=["general", "more_like", "combined", "hidden_gems", "retro",
+                                                         "obscure_ova", "deep_cuts", "staff", "mood", "experimental",
+                                                         "roulette", "contrasting", "rediscover", "complete"])
+    s.add_argument("-n", "--count", type=int, default=25)
+    s.add_argument("--seed", type=int)
+    s.add_argument("--like", type=int, nargs="*", help="anime ids for more_like/combined")
+    s.add_argument("--mood", nargs="*")
+    s.add_argument("--decade", type=int, nargs="*")
+    s.add_argument("--format", nargs="*")
+    s.add_argument("--profile", type=int, nargs="*")
+    s.add_argument("--obscurity", default="any", choices=["any", "mainstream", "less_mainstream", "hidden_gems",
+                                                          "obscure", "deep_cuts", "extremely_obscure"])
+    s.add_argument("--year-min", type=int)
+    s.add_argument("--year-max", type=int)
+    s.add_argument("--min-score", type=float)
+    s.add_argument("--diversity", type=float, default=0.35)
+    s.add_argument("--include-owned", action="store_true")
+    s.add_argument("--name")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_recommend)
+
+    s = sub.add_parser("profiles", help="taste profiles / clusters")
+    s.add_argument("--refresh", action="store_true")
+    s.set_defaults(fn=cmd_profiles)
+
+    s = sub.add_parser("completeness", help="missing episodes and franchise gaps")
+    s.add_argument("--franchises", action="store_true")
+    s.add_argument("--limit", type=int, default=100)
+    s.set_defaults(fn=cmd_completeness)
+
+    s = sub.add_parser("export", help="export data")
+    s.add_argument("what", choices=["library", "recommendations", "plan", "operations", "duplicates", "missing",
+                                    "collections", "backup", "mal", "anilist"])
+    s.add_argument("--format", default="csv", choices=["csv", "json", "md", "txt", "html", "xml"])
+    s.add_argument("-o", "--output")
+    s.add_argument("--run-id", type=int)
+    s.add_argument("--plan-id", type=int)
+    s.set_defaults(fn=cmd_export)
+
+    s = sub.add_parser("import", help="import an anime list (MAL XML / AniList JSON)")
+    s.add_argument("file")
+    s.add_argument("--format", choices=["mal", "anilist"], required=True)
+    s.set_defaults(fn=cmd_import)
+
+    s = sub.add_parser("enrich", help="fetch metadata from online providers")
+    s.add_argument("--anime", type=int, nargs="*")
+    s.add_argument("--popularity", action="store_true", help="bulk popularity for the whole catalog")
+    s.add_argument("--limit", type=int)
+    s.add_argument("--force", action="store_true")
+    s.set_defaults(fn=cmd_enrich)
+
+    s = sub.add_parser("torrents", help="torrent client integration")
+    s.add_argument("action", choices=["sync", "list", "add-client"])
+    s.add_argument("--name")
+    s.add_argument("--kind", choices=["qbittorrent", "transmission", "deluge", "rtorrent"])
+    s.add_argument("--url")
+    s.add_argument("--username")
+    s.add_argument("--password-stdin", action="store_true")
+    s.add_argument("--limit", type=int, default=100)
+    s.set_defaults(fn=cmd_torrents)
+
+    s = sub.add_parser("watch", help="watch incoming directories (automation)")
+    s.add_argument("--interval", type=int, default=120)
+    s.add_argument("--once", action="store_true")
+    s.set_defaults(fn=cmd_watch)
+
+    s = sub.add_parser("backup", help="back up or restore the database")
+    s.add_argument("--restore")
+    s.add_argument("-y", "--yes", action="store_true")
+    s.set_defaults(fn=cmd_backup)
+
+    s = sub.add_parser("probe", help="inspect media files with ffprobe (read-only)")
+    s.set_defaults(fn=cmd_probe)
+
+    s = sub.add_parser("play", help="play the next unwatched episode")
+    s.add_argument("anime", type=int)
+    s.set_defaults(fn=cmd_play)
+
+    s = sub.add_parser("ask", help="natural-language discovery query (optional local AI)")
+    s.add_argument("query", nargs="+")
+    s.add_argument("--no-llm", action="store_true")
+    s.add_argument("--limit", type=int, default=25)
+    s.set_defaults(fn=cmd_ai)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    a = parser.parse_args(argv)
+    app = App()
+    setup_logging(app.paths, a.verbose)
+    if not a.cmd:
+        if env_display_available():
+            from ..gui.app import main as gui_main
+            return gui_main()
+        parser.print_help()
+        return 0
+    try:
+        return a.fn(app, a) or 0
+    except KeyboardInterrupt:
+        return 130
+    except (ValueError, FileNotFoundError, PermissionError) as e:
+        err.print(f"[red]error:[/red] {e}")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,102 @@
+"""Application context shared by CLI, TUI and GUI."""
+
+from __future__ import annotations
+
+import logging
+import logging.handlers
+import os
+from dataclasses import dataclass, field
+from functools import cached_property
+
+from .config import AppPaths, Settings, get_paths, load_secrets, load_settings, save_settings
+from .db import Database, open_db
+
+
+def setup_logging(paths: AppPaths, verbose: bool = False) -> None:
+    paths.log_dir.mkdir(parents=True, exist_ok=True)
+    root = logging.getLogger("animehound")
+    if root.handlers:
+        return
+    h = logging.handlers.RotatingFileHandler(paths.log_dir / "animehound.log", maxBytes=5_000_000, backupCount=3)
+    h.setFormatter(logging.Formatter(
+        '{"t":"%(asctime)s","lvl":"%(levelname)s","mod":"%(name)s","pid":%(process)d,"msg":%(message)r}'))
+    root.addHandler(h)
+    root.setLevel(logging.DEBUG if verbose else logging.INFO)
+
+
+@dataclass
+class App:
+    paths: AppPaths = field(default_factory=lambda: get_paths().ensure())
+    _settings: Settings | None = None
+
+    @cached_property
+    def db(self) -> Database:
+        db = open_db(self.paths)
+        # Resolve any operations interrupted by a crash before doing anything else.
+        from .fsops import recover_interrupted
+        msgs = recover_interrupted(db)
+        if msgs:
+            logging.getLogger("animehound.recovery").warning("; ".join(msgs))
+            db.kv_set("recovery.last_messages", msgs)
+        return db
+
+    @property
+    def settings(self) -> Settings:
+        if self._settings is None:
+            self._settings = load_settings(self.paths)
+        return self._settings
+
+    def save_settings(self) -> None:
+        save_settings(self.settings, self.paths)
+
+    def reload_settings(self) -> Settings:
+        self._settings = load_settings(self.paths)
+        return self._settings
+
+    @property
+    def secrets(self) -> dict:
+        return load_secrets(self.paths)
+
+    # convenience service accessors ---------------------------------------
+    @cached_property
+    def library(self):
+        from .library import Library
+        return Library(self.db)
+
+    def scanner(self):
+        from .scanner import Scanner
+        return Scanner(self.db, self.settings)
+
+    def torrents(self):
+        from .torrents.manager import TorrentManager
+        return TorrentManager(self.db, self.settings, self.secrets)
+
+    def organizer(self):
+        from .organize.planner import Organizer
+        return Organizer(self.db, self.settings, self.torrents())
+
+    def recommender(self):
+        from .recommend.engine import Recommender
+        return Recommender(self.db, self.settings.classification)
+
+    def catalog_ready(self) -> bool:
+        return bool(self.db.scalar("SELECT count(*) FROM anime"))
+
+    def ensure_catalog(self, progress=None) -> dict | None:
+        """Download + import the offline catalog if it is missing."""
+        if self.catalog_ready():
+            return None
+        return self.update_catalog(progress)
+
+    def update_catalog(self, progress=None, source: str | None = None) -> dict:
+        from .catalog.importer import download_offline_db, import_offline_db
+        from pathlib import Path
+        path = Path(source) if source else download_offline_db(self.paths.catalog_cache)
+        stats = import_offline_db(self.db, path, progress=progress)
+        if self.db.scalar("SELECT count(*) FROM releases"):
+            self.scanner().reclassify()
+        return stats
+
+
+def env_display_available() -> bool:
+    return bool(os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"))
