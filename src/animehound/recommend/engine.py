@@ -1,0 +1,727 @@
+"""Hybrid, explainable recommendation engine.
+
+Every candidate comes from the local catalog -- nothing is invented to fill
+a quota. Independent signals are computed, normalized to [0, 1], combined
+with mode-specific (user-adjustable) weights, then re-ranked for diversity
+and franchise de-duplication. Scores are heuristic match scores, not
+probabilities.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass, field
+from typing import Literal
+
+import numpy as np
+import scipy.sparse as sp
+from pydantic import BaseModel, Field
+
+from ..config import ClassificationPolicy
+from ..db import Database, jdump, jload
+from .features import FORMATS, Features, load_features
+from .profile import (TasteModel, build_model, cluster_tastes, profile_vector, save_auto_profiles,
+                      tags_vector)
+
+Mode = Literal["general", "more_like", "combined", "hidden_gems", "retro", "obscure_ova", "deep_cuts",
+               "staff", "mood", "experimental", "roulette", "contrasting", "rediscover", "complete"]
+
+OBSCURITY_LEVELS = {"any": None, "mainstream": 0.08, "less_mainstream": 0.3, "hidden_gems": 0.6,
+                    "obscure": 0.78, "deep_cuts": 0.88, "extremely_obscure": 0.96}
+
+SIGNALS = ("tag_affinity", "similar_liked", "community", "staff", "era", "format", "reception",
+           "obscurity_fit", "semantic", "cluster")
+
+BASE_WEIGHTS = {"tag_affinity": 1.0, "similar_liked": 1.2, "community": 0.6, "staff": 0.35, "era": 0.15,
+                "format": 0.1, "reception": 0.35, "obscurity_fit": 0.0, "semantic": 0.0, "cluster": 0.4,
+                "negative": 0.8}
+
+MODE_WEIGHTS: dict[str, dict[str, float]] = {
+    "general": {},
+    "more_like": {"similar_liked": 2.0, "tag_affinity": 0.4, "community": 0.9, "cluster": 0.0},
+    "combined": {"similar_liked": 1.6, "tag_affinity": 0.5, "community": 0.8, "cluster": 0.0},
+    "hidden_gems": {"obscurity_fit": 0.9, "reception": 0.6},
+    "retro": {"era": 0.3},
+    "obscure_ova": {"obscurity_fit": 0.9, "reception": 0.2},
+    "deep_cuts": {"community": 1.2, "obscurity_fit": 0.8, "similar_liked": 0.7},
+    "staff": {"staff": 1.6, "similar_liked": 0.6, "tag_affinity": 0.5},
+    "mood": {"tag_affinity": 1.8, "similar_liked": 0.4, "cluster": 0.0},
+    "experimental": {"tag_affinity": 0.0, "similar_liked": 0.0, "reception": 0.6, "obscurity_fit": 0.5},
+    "roulette": {},
+    "contrasting": {"tag_affinity": 0.3, "similar_liked": 0.3, "cluster": 0.0},
+    "rediscover": {"obscurity_fit": 0.0},
+    "complete": {},
+}
+
+
+class RecParams(BaseModel):
+    mode: Mode = "general"
+    count: int = 50
+    seed: int | None = None
+    seed_anime: list[int] = Field(default_factory=list)       # more_like / combined
+    profiles: list[int] = Field(default_factory=list)         # taste profile ids (cluster/manual)
+    mood_tags: list[str] = Field(default_factory=list)
+    decades: list[int] = Field(default_factory=list)
+    year_min: int | None = None
+    year_max: int | None = None
+    formats: list[str] = Field(default_factory=list)          # include only these
+    exclude_formats: list[str] = Field(default_factory=lambda: ["MUSIC"])
+    min_score: float | None = None                            # 1..10 aggregate
+    obscurity: str = "any"                                    # OBSCURITY_LEVELS key
+    max_popularity_rank: float | None = None                  # drop items MORE popular than this percentile
+    min_episodes: int | None = None
+    max_episodes: int | None = None
+    include_tags: list[str] = Field(default_factory=list)
+    exclude_tags: list[str] = Field(default_factory=list)
+    exclude_anime: list[int] = Field(default_factory=list)
+    exclude_franchises: list[int] = Field(default_factory=list)
+    include_adult: bool = False
+    include_owned_unwatched: bool = False
+    include_franchise_installments: bool = False
+    franchise_dedupe: bool = True
+    diversity: float = 0.35                                   # 0 = pure relevance
+    novelty: float = 0.5                                      # 0 familiar .. 1 novel
+    genre_strictness: float = 0.0                             # require share of top genres
+    weights: dict[str, float] = Field(default_factory=dict)   # user overrides
+    name: str | None = None
+
+
+@dataclass
+class RecResult:
+    run_id: int
+    items: list[dict]
+    note: str | None
+    excluded: dict[str, int] = field(default_factory=dict)
+
+
+def _pct(v: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Rank-percentile normalization over the candidate pool (robust to scale)."""
+    out = np.zeros_like(v, dtype=np.float64)
+    idx = np.where(mask)[0]
+    if len(idx) == 0:
+        return out
+    vals = v[idx]
+    if np.allclose(vals, vals[0]):
+        out[idx] = 0.0 if vals[0] == 0 else 0.5
+        return out
+    order = vals.argsort(kind="stable")
+    ranks = np.empty(len(vals))
+    ranks[order] = np.arange(len(vals))
+    # ties share the max rank; zeros stay zero (no evidence = no credit)
+    out[idx] = ranks / (len(vals) - 1)
+    out[idx[vals <= 0]] = 0.0
+    return out
+
+
+def _minmax(v: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    out = np.zeros_like(v, dtype=np.float64)
+    vals = v[mask]
+    if vals.size == 0:
+        return out
+    lo, hi = float(vals.min()), float(vals.max())
+    if hi - lo < 1e-12:
+        out[mask] = 0.0 if hi <= 0 else 1.0
+        return out
+    out[mask] = (vals - lo) / (hi - lo)
+    return out
+
+
+class Recommender:
+    def __init__(self, db: Database, policy: ClassificationPolicy | None = None):
+        self.db = db
+        self.policy = policy or ClassificationPolicy()
+        self.F: Features = load_features(db)
+
+    # ------------------------------------------------------------------ pools
+    def _state_sets(self) -> dict[str, set[int]]:
+        q = lambda s, p=(): {r[0] for r in self.db.query(s, p)}  # noqa: E731
+        return {
+            "owned": q("SELECT DISTINCT eff_anime_id FROM release_effective WHERE eff_anime_id IS NOT NULL AND "
+                       "eff_class IN ('anime','probable') AND status!='missing'"),
+            "watched": q("SELECT anime_id FROM user_anime WHERE status IN ('completed','watching','dropped')"),
+            "rated": q("SELECT anime_id FROM user_anime WHERE rating IS NOT NULL"),
+            "decided": q("SELECT anime_id FROM rec_decisions"),
+            "rejected": q("SELECT anime_id FROM rec_decisions WHERE decision IN ('rejected','non_anime')"),
+            "not_interested": q("SELECT anime_id FROM user_anime WHERE not_interested=1"),
+            "hidden_fr": {int(v) for v in q("SELECT value FROM hidden WHERE kind='franchise'") if str(v).lstrip('-').isdigit()},
+            "planned": q("SELECT anime_id FROM user_anime WHERE status='plan_to_watch'"),
+        }
+
+    def _origin_ok(self) -> np.ndarray:
+        pol = self.policy
+        ok = []
+        for o in self.F.origin:
+            if o in (None, "JP"):
+                ok.append(True)
+            elif o == "CN":
+                ok.append(pol.include_donghua)
+            elif o == "KR":
+                ok.append(pol.include_korean)
+            elif o == "WESTERN":
+                ok.append(pol.include_anime_inspired_western)
+            else:
+                ok.append(pol.include_coproductions)
+        return np.array(ok)
+
+    # ------------------------------------------------------------------- run
+    def run(self, p: RecParams, *, model: TasteModel | None = None, save: bool = True) -> RecResult:
+        F = self.F
+        n = F.n
+        seed = p.seed if p.seed is not None else int(time.time()) % 100000
+        rng = np.random.default_rng(seed)
+        model = model or build_model(self.db, F)
+        st = self._state_sets()
+        excluded: dict[str, int] = {}
+
+        mask = np.ones(n, dtype=bool)
+
+        def drop(name: str, m: np.ndarray) -> None:
+            nonlocal mask
+            hit = mask & m
+            if hit.any():
+                excluded[name] = excluded.get(name, 0) + int(hit.sum())
+            mask &= ~m
+
+        def idmask(ids) -> np.ndarray:
+            m = np.zeros(n, dtype=bool)
+            for a in ids:
+                i = F.index.get(a)
+                if i is not None:
+                    m[i] = True
+            return m
+
+        owned_m, watched_m = idmask(st["owned"]), idmask(st["watched"])
+        drop("non-Japanese origin (policy)", ~self._origin_ok())
+        if not p.include_adult:
+            drop("adult", F.adult)
+        drop("unreleased", np.array([s == "UPCOMING" for s in F.status]))
+        drop("rejected / marked non-anime", idmask(st["rejected"] | st["not_interested"]))
+        drop("hidden franchise", np.isin(F.franchise, list(st["hidden_fr"] | set(p.exclude_franchises))))
+        drop("excluded titles", idmask(p.exclude_anime))
+        if p.mode == "rediscover":
+            drop("not owned", ~owned_m)
+            drop("already watched", watched_m | idmask(st["rated"]))
+        else:
+            drop("already watched / rated", watched_m | idmask(st["rated"]))
+            drop("already decided in review", idmask(st["decided"] - st["planned"]))
+            if not p.include_owned_unwatched:
+                drop("already in your collection", owned_m)
+            if p.mode == "complete":
+                lib_fr = set(F.franchise[owned_m | watched_m | idmask(model.weights)])
+                drop("not in a franchise you own", ~np.isin(F.franchise, list(lib_fr)))
+            elif not p.include_franchise_installments:
+                fr = set(F.franchise[owned_m | watched_m | idmask(st["rated"])]) - {0}
+                drop("installment of a franchise you already have", np.isin(F.franchise, list(fr)))
+        drop("seed titles", idmask(p.seed_anime))
+        if model.hidden_tags:
+            hid = np.asarray((F.X[:, sorted(model.hidden_tags)] > 0).sum(axis=1)).ravel() > 0
+            drop("hidden tag", hid)
+        # --- explicit filters
+        fmts = list(p.formats)
+        if p.mode == "obscure_ova" and not fmts:
+            fmts = ["OVA", "ONA", "SPECIAL", "MOVIE"]
+        if fmts:
+            drop("format filter", ~np.isin(F.fmt, [FORMATS.index(f) for f in fmts if f in FORMATS]))
+        ex_f = [f for f in p.exclude_formats if f not in fmts]
+        if ex_f:
+            drop("excluded formats", np.isin(F.fmt, [FORMATS.index(f) for f in ex_f if f in FORMATS]))
+        years = F.year
+        if p.decades:
+            dm = np.zeros(n, dtype=bool)
+            for d in p.decades:
+                dm |= (years >= d) & (years < d + 10)
+            drop("decade filter", ~dm)
+        elif p.mode == "retro":
+            drop("not retro (before 2005)", ~(years < 2005))
+        if p.year_min:
+            drop("year range", ~(years >= p.year_min))
+        if p.year_max:
+            drop("year range", ~(years <= p.year_max))
+        if p.min_score is not None:
+            drop("below minimum score", ~(np.nan_to_num(F.score, nan=0) >= p.min_score))
+        if p.max_popularity_rank is not None:
+            drop("too popular", F.pop_rank < p.max_popularity_rank)
+        if p.min_episodes:
+            drop("episode count", ~(np.nan_to_num(F.episodes, nan=0) >= p.min_episodes))
+        if p.max_episodes:
+            drop("episode count", ~(np.nan_to_num(F.episodes, nan=1e9) <= p.max_episodes))
+        for t in p.include_tags:
+            v = tags_vector(F, [t])
+            if v.any():
+                drop(f"missing tag '{t}'", ~(np.asarray(F.X @ v).ravel() > 0))
+            else:
+                drop(f"unknown tag '{t}'", np.ones(n, dtype=bool))
+        for t in p.exclude_tags:
+            v = tags_vector(F, [t])
+            if v.any():
+                drop(f"has excluded tag '{t}'", np.asarray(F.X @ v).ravel() > 0)
+
+        signals, ctx = self._signals(p, model, mask, rng)
+        weights = dict(BASE_WEIGHTS)
+        weights.update(MODE_WEIGHTS.get(p.mode, {}))
+        target = OBSCURITY_LEVELS.get(p.obscurity)
+        if p.mode == "hidden_gems" and target is None:
+            target = OBSCURITY_LEVELS["hidden_gems"]
+        if p.mode in ("obscure_ova", "deep_cuts") and target is None:
+            target = OBSCURITY_LEVELS["obscure"]
+        if target is not None:
+            weights["obscurity_fit"] = max(weights.get("obscurity_fit", 0), 0.9)
+            weights["reception"] = max(weights["reception"], 0.4)  # obscure != bad
+        # novelty slider trades similarity for exploration
+        nov = float(np.clip(p.novelty, 0, 1))
+        weights["similar_liked"] *= 1.3 - 0.6 * nov
+        weights["tag_affinity"] *= 1.2 - 0.4 * nov
+        weights["community"] *= 0.8 + 0.4 * nov
+        if ctx.get("semantic_available"):
+            weights["semantic"] = max(weights["semantic"], 0.5)
+        weights.update({k: v for k, v in p.weights.items() if k in weights})
+
+        total = np.zeros(n)
+        for k in SIGNALS:
+            if weights.get(k):
+                total += weights[k] * signals[k]
+        total -= weights["negative"] * signals["negative"]
+        if p.genre_strictness > 0 and ctx.get("top_genres") is not None:
+            share = signals["genre_share"]
+            drop("genre strictness", share < p.genre_strictness * 0.8)
+        # need *some* evidence of relevance (except special modes)
+        if p.mode not in ("roulette", "rediscover", "complete", "experimental"):
+            evidence = (signals["tag_affinity"] + signals["similar_liked"] + signals["community"]
+                        + signals["staff"] + signals["cluster"])
+            if model.n_positive or p.seed_anime or p.profiles or p.mood_tags:
+                drop("no meaningful connection to your taste", evidence <= 0.05)
+        total[~mask] = -np.inf
+
+        pool = np.where(mask)[0]
+        pool = pool[np.argsort(-total[pool], kind="stable")]
+        if p.mode == "roulette":
+            top = pool[:max(300, p.count * 3)]
+            if len(top):
+                pr = np.maximum(total[top] - total[top].min() + 1e-3, 1e-3)
+                pick = rng.choice(len(top), size=min(p.count, len(top)), replace=False, p=pr / pr.sum())
+                chosen = list(top[pick])
+            else:
+                chosen = []
+        else:
+            chosen = self._diversify(pool, total, p)
+        items = [self._explain(int(i), rank, total, signals, ctx, model, p, weights)
+                 for rank, i in enumerate(chosen, 1)]
+        note = None
+        if len(items) < p.count:
+            top_ex = sorted(excluded.items(), key=lambda kv: -kv[1])[:5]
+            reason = ", ".join(f"{k}: {v}" for k, v in top_ex)
+            note = (f"Only {len(items)} of {p.count} requested recommendations met your criteria "
+                    f"(from {n} catalog entries). Largest exclusions — {reason}.")
+            if model.n_positive < 3 and p.mode in ("general", "hidden_gems", "retro", "deep_cuts"):
+                note += " Rate or favourite a few more anime to widen the taste profile."
+        run_id = self._save(p, seed, items, note) if save else 0
+        return RecResult(run_id, items, note, excluded)
+
+    # -------------------------------------------------------------- signals
+    def _signals(self, p: RecParams, m: TasteModel, mask: np.ndarray, rng) -> tuple[dict, dict]:
+        F = self.F
+        n = F.n
+        X = F.X
+        sig: dict[str, np.ndarray] = {}
+        ctx: dict = {}
+        richness = F.n_tags / (F.n_tags + 3.0)  # shrink sparse-metadata entries toward neutral
+
+        # base vectors depending on mode
+        pos_vec = m.pos_vec.copy()
+        seed_rows: list[tuple[int, float]] = []
+        if p.mode in ("more_like", "combined") and p.seed_anime:
+            seed_rows = [(F.index[a], 1.0) for a in p.seed_anime if a in F.index]
+            if seed_rows:
+                v = np.asarray(X[[i for i, _ in seed_rows]].sum(axis=0)).ravel()
+                pos_vec = v / (np.linalg.norm(v) or 1)
+        else:
+            seed_rows = [(F.index[a], w) for a, w in m.weights.items() if w > 0 and a in F.index]
+        prof_vecs = []
+        for pid in p.profiles:
+            try:
+                name, vec, seeds = profile_vector(self.db, F, pid)
+                prof_vecs.append((name, vec))
+                seed_rows += [(F.index[a], 0.8) for a in seeds if a in F.index]
+            except KeyError:
+                pass
+        if p.mood_tags:
+            mv = tags_vector(F, p.mood_tags)
+            prof_vecs.append(("mood: " + ", ".join(p.mood_tags), mv))
+            if p.mode == "mood":
+                pos_vec = mv if not pos_vec.any() else (0.75 * mv + 0.25 * pos_vec)
+                pos_vec /= np.linalg.norm(pos_vec) or 1
+        if prof_vecs and p.mode not in ("contrasting",):
+            combo = sum(v for _, v in prof_vecs)
+            pos_vec = 0.6 * combo / (np.linalg.norm(combo) or 1) + 0.4 * pos_vec
+            pos_vec /= np.linalg.norm(pos_vec) or 1
+        ctx["pos_vec"] = pos_vec
+
+        aff = np.asarray(X @ pos_vec).ravel()
+        aff = aff * richness + (1 - richness) * np.median(aff[mask]) if mask.any() else aff
+        if p.mode == "experimental":
+            # prefer the "adjacent possible": moderately (not highly) similar
+            q = np.quantile(aff[mask], 0.6) if mask.any() else 0
+            aff = np.maximum(0, 1 - np.abs(aff - q) / (q + 1e-6)) * (aff > 0)
+        sig["tag_affinity"] = _pct(aff, mask)
+
+        neg = np.asarray(X @ m.neg_vec).ravel() if m.neg_vec.any() else np.zeros(n)
+        sig["negative"] = _minmax(np.maximum(0, neg - 0.15), mask) * (0.4 if p.mode == "experimental" else 1.0)
+
+        # similarity to liked/seed items: weighted mean of top-3 similarities
+        top_sim = np.zeros(n)
+        best_src = np.full((n, 3), -1, dtype=np.int64)
+        if seed_rows:
+            seed_rows = sorted(seed_rows, key=lambda t: -t[1])[:300]
+            sidx = np.array([i for i, _ in seed_rows])
+            sw = np.array([w for _, w in seed_rows])
+            sw = sw / sw.max()
+            S = (X @ X[sidx].T).toarray() * sw[None, :]           # n x L
+            k = min(3, S.shape[1])
+            part = np.argpartition(-S, k - 1, axis=1)[:, :k]
+            vals = np.take_along_axis(S, part, axis=1)
+            order = np.argsort(-vals, axis=1)
+            part = np.take_along_axis(part, order, axis=1)
+            vals = np.take_along_axis(vals, order, axis=1)
+            top_sim = (vals * np.array([0.5, 0.3, 0.2][:k])).sum(axis=1)
+            best_src[:, :k] = np.where(vals > 0.12, sidx[part], -1)
+            if p.mode == "combined" and len(sidx) > 1:
+                # must resemble *all* seeds: geometric mean over seeds
+                top_sim = np.exp(np.log(np.clip(S, 1e-4, None)).mean(axis=1)) * (S.min(axis=1) > 0.05)
+        top_sim = top_sim * richness
+        sig["similar_liked"] = _pct(top_sim, mask)
+        ctx["best_src"] = best_src
+        ctx["top_sim"] = top_sim
+
+        # community graph: personalized PageRank from liked/seed items
+        comm = np.zeros(n)
+        if F.G.nnz and seed_rows:
+            r0 = np.zeros(n)
+            for i, w in seed_rows:
+                r0[i] += max(w, 0)
+            r0 /= r0.sum() or 1
+            r = r0.copy()
+            GT = F.G.T.tocsr()
+            alpha = 0.75 if p.mode == "deep_cuts" else 0.6
+            hops = []
+            cur = r0.copy()
+            for _ in range(4):
+                cur = GT @ cur
+                hops.append(cur.copy())
+            for _ in range(15):
+                r = alpha * (GT @ r) + (1 - alpha) * r0
+            comm = r - (1 - alpha) * r0
+            if p.mode == "deep_cuts":
+                direct = hops[0] > 0
+                comm = np.where(direct, comm * 0.2, comm)
+            comm = comm / np.sqrt(1 + F.in_degree)  # dampen hubs (popular titles)
+            ctx["direct_rec"] = hops[0] > 0
+        sig["community"] = _pct(comm, mask)
+
+        staff = np.zeros(n)
+        if m.studio_aff.any():
+            staff += 0.6 * np.asarray(F.S @ m.studio_aff).ravel()
+        if m.staff_aff.any():
+            staff += 1.0 * np.asarray(F.P @ m.staff_aff).ravel()
+        if p.mode in ("more_like", "combined", "staff") and seed_rows:
+            idx = [i for i, _ in seed_rows[:50]]
+            sv = np.asarray(F.S[idx].sum(axis=0)).ravel()
+            pv = np.asarray(F.P[idx].sum(axis=0)).ravel()
+            staff += 0.6 * np.asarray(F.S @ (sv / (np.linalg.norm(sv) or 1))).ravel()
+            staff += np.asarray(F.P @ (pv / (np.linalg.norm(pv) or 1))).ravel()
+        sig["staff"] = _pct(staff, mask)
+
+        era = np.zeros(n)
+        if m.decade_pref:
+            dec = np.where(np.isnan(F.year), -1, (np.nan_to_num(F.year) // 10 * 10)).astype(int)
+            for d, v in m.decade_pref.items():
+                era[dec == d] = v
+        if p.decades:
+            era = np.maximum(era, np.isin((np.nan_to_num(F.year) // 10 * 10).astype(int), p.decades) * 1.0)
+        sig["era"] = _minmax(era, mask)
+        sig["format"] = _minmax(m.format_pref[F.fmt], mask)
+
+        rec = np.where(np.isnan(F.score), 0.5, np.clip((F.score - 5.0) / 4.0, 0, 1))
+        sig["reception"] = rec
+
+        target = OBSCURITY_LEVELS.get(p.obscurity)
+        if target is None and p.mode == "hidden_gems":
+            target = OBSCURITY_LEVELS["hidden_gems"]
+        if target is None and p.mode in ("obscure_ova", "deep_cuts"):
+            target = OBSCURITY_LEVELS["obscure"]
+        sig["obscurity_fit"] = (1 - np.minimum(1, np.abs(F.pop_rank - target) * 2.5)) if target is not None \
+            else np.zeros(n)
+        ctx["obscurity_target"] = target
+
+        sig["semantic"] = np.zeros(n)
+        try:
+            from .semantic import semantic_scores
+            sem = semantic_scores(self.db, F, seed_rows, p)
+            if sem is not None:
+                sig["semantic"] = _pct(sem, mask)
+                ctx["semantic_available"] = True
+        except Exception:
+            pass
+
+        # cluster / profile signal: best match to any taste cluster centroid
+        clus = np.zeros(n)
+        names: list[str] = []
+        centroids = []
+        if p.mode == "contrasting" and len(prof_vecs) >= 2:
+            a = np.asarray(X @ prof_vecs[0][1]).ravel()
+            b = np.asarray(X @ prof_vecs[1][1]).ravel()
+            inter = np.sqrt(np.clip(a, 0, None) * np.clip(b, 0, None))
+            sig["tag_affinity"] = _pct(inter * richness, mask)
+            ctx["contrast"] = (prof_vecs[0][0], prof_vecs[1][0])
+        elif p.mode == "contrasting":
+            cl = cluster_tastes(F, m.weights)
+            if len(cl) >= 2:
+                a = np.asarray(X @ cl[0].centroid).ravel()
+                b = np.asarray(X @ cl[1].centroid).ravel()
+                inter = np.sqrt(np.clip(a, 0, None) * np.clip(b, 0, None))
+                sig["tag_affinity"] = _pct(inter * richness, mask)
+                ctx["contrast"] = (cl[0].name, cl[1].name)
+        if p.mode in ("general", "hidden_gems", "retro", "obscure_ova", "deep_cuts", "staff"):
+            cl = cluster_tastes(F, m.weights)
+            if cl:
+                C = np.vstack([c.centroid for c in cl])
+                cs = np.asarray(X @ C.T)
+                best = cs.argmax(axis=1)
+                clus = cs.max(axis=1) * richness
+                names = [c.name for c in cl]
+                ctx["cluster_best"] = best
+                ctx["cluster_names"] = names
+        sig["cluster"] = _pct(clus, mask)
+        ctx["cluster_raw"] = clus
+
+        # genre share for strictness
+        if p.genre_strictness > 0:
+            g_cols = np.where(F.is_genre)[0]
+            top_g = g_cols[np.argsort(-pos_vec[g_cols])[:4]]
+            ctx["top_genres"] = top_g
+            Xg = (F.X[:, top_g] > 0).astype(np.float64)
+            sig["genre_share"] = np.asarray(Xg.sum(axis=1)).ravel() / max(1, len(top_g))
+        ctx["aff_raw"] = aff
+        ctx["neg_raw"] = neg
+        return sig, ctx
+
+    # -------------------------------------------------------------- ranking
+    def _diversify(self, pool: np.ndarray, total: np.ndarray, p: RecParams) -> list[int]:
+        F = self.F
+        want = p.count
+        cand = pool[:max(want * 4, want + 50)]
+        if len(cand) == 0:
+            return []
+        lam = 1.0 - 0.6 * float(np.clip(p.diversity, 0, 1))
+        rel = total[cand]
+        rel = (rel - rel.min()) / ((rel.max() - rel.min()) or 1)
+        Xc = F.X[cand]
+        max_sim = np.zeros(len(cand))
+        taken = np.zeros(len(cand), dtype=bool)
+        fr_seen: dict[int, int] = {}
+        out: list[int] = []
+        fr_limit = 1 if p.franchise_dedupe and p.mode != "complete" else 10**9
+        while len(out) < want:
+            score = lam * rel - (1 - lam) * max_sim
+            score[taken] = -np.inf
+            j = int(np.argmax(score))
+            if score[j] == -np.inf:
+                break
+            taken[j] = True
+            i = int(cand[j])
+            fr = int(F.franchise[i])
+            if fr_seen.get(fr, 0) >= fr_limit:
+                continue
+            fr_seen[fr] = fr_seen.get(fr, 0) + 1
+            out.append(i)
+            sims = np.asarray(Xc @ F.X[i].T.toarray()).ravel()
+            max_sim = np.maximum(max_sim, sims)
+            if taken.all() and len(out) < want and len(cand) < len(pool):
+                # pool exhausted by dedupe: extend
+                extra = pool[len(cand): len(cand) + want * 2]
+                cand = np.concatenate([cand, extra])
+                rel = total[cand]
+                rel = (rel - rel.min()) / ((rel.max() - rel.min()) or 1)
+                Xc = F.X[cand]
+                max_sim = np.concatenate([max_sim, np.zeros(len(extra))])
+                taken = np.concatenate([taken, np.zeros(len(extra), dtype=bool)])
+                for k, ci in enumerate(cand):
+                    if ci in out:
+                        taken[k] = True
+        return out
+
+    # ---------------------------------------------------------- explanation
+    def _explain(self, i: int, rank: int, total, sig, ctx, m: TasteModel, p: RecParams, weights) -> dict:
+        F = self.F
+        aid = int(F.ids[i])
+        reasons: list[str] = []
+        mism: list[str] = []
+        contrib = {k: round(float(weights.get(k, 0) * sig[k][i]), 4) for k in SIGNALS if weights.get(k)}
+        signals = {k: round(float(sig[k][i]), 3) for k in SIGNALS}
+        signals["negative"] = round(float(sig["negative"][i]), 3)
+
+        # similar to liked
+        srcs = [int(s) for s in ctx["best_src"][i] if s >= 0]
+        if srcs:
+            names = [F.titles[s] for s in srcs]
+            label = "the anime you picked" if p.mode in ("more_like", "combined") else "your favourites"
+            if len(names) >= 3:
+                reasons.append(f"Similar to {len(names)} of {label}: {', '.join(names)}")
+            else:
+                reasons.append(f"Similar to {' and '.join(names)}")
+        # matching distinctive tags
+        row = F.X[i]
+        pv = ctx["pos_vec"]
+        tag_contrib = [(F.tag_names[c], v * pv[c]) for c, v in zip(row.indices, row.data) if pv[c] > 0]
+        tag_contrib.sort(key=lambda t: -t[1])
+        matching = [t for t, _ in tag_contrib[:6]]
+        distinct = [t for t, _ in tag_contrib if not F.is_genre[F.tag_norm_col.get(t.lower(), 0)]][:3]
+        personal_hits = [F.tag_names[c] for c in row.indices if c in m.personal_pos][:3]
+        if personal_hits:
+            reasons.append(f"Contains themes you tag positively: {', '.join(personal_hits)}")
+        elif distinct:
+            reasons.append(f"Shares distinctive themes you like: {', '.join(distinct)}")
+        if "contrast" in ctx and sig["tag_affinity"][i] > 0.5:
+            a, b = ctx["contrast"]
+            reasons.append(f"Rare intersection of your '{a}' and '{b}' tastes")
+        if "cluster_best" in ctx and ctx["cluster_raw"][i] > 0.25:
+            reasons.append(f"Strong match for your “{ctx['cluster_names'][ctx['cluster_best'][i]]}” profile")
+        if sig["community"][i] > 0.6:
+            direct = ctx.get("direct_rec")
+            if direct is not None and direct[i]:
+                reasons.append("Recommended by the community alongside titles you liked")
+            else:
+                reasons.append("Reached through community recommendations a few steps from your favourites")
+        if sig["staff"][i] > 0.6:
+            shared = self._shared_staff(aid, [int(F.ids[s]) for s in srcs] or
+                                        [a for a, w in sorted(m.weights.items(), key=lambda t: -t[1])[:30]])
+            if shared:
+                reasons.append(shared)
+        y = F.year[i]
+        if not np.isnan(y):
+            d = int(y) // 10 * 10
+            if m.decade_pref.get(d, 0) >= 0.25 or (p.decades and d in p.decades):
+                reasons.append(f"From the {d}s, a decade you particularly enjoy")
+        pr = F.pop_rank[i]
+        if pr >= 0.7 and (signals["tag_affinity"] > 0.7 or signals["similar_liked"] > 0.7):
+            reasons.append("Unusually low popularity despite strong thematic similarity")
+        elif pr >= 0.85:
+            reasons.append("Very obscure — few databases even list it")
+        if not np.isnan(F.score[i]) and F.score[i] >= 8.0:
+            reasons.append(f"Well received (aggregate score {F.score[i]:.1f})")
+        if p.mode == "rediscover":
+            reasons.insert(0, "Already in your collection but not yet watched")
+        if p.mode == "complete":
+            reasons.insert(0, "Missing installment of a franchise in your library")
+        if not reasons:
+            reasons.append("Matches your overall tag profile" if signals["tag_affinity"] > 0.5
+                           else "Picked for variety from your relevant pool")
+        # mismatches
+        if m.neg_vec.any():
+            bad = [(F.tag_names[c], v * m.neg_vec[c]) for c, v in zip(row.indices, row.data) if m.neg_vec[c] > 0.05]
+            bad.sort(key=lambda t: -t[1])
+            if bad:
+                mism.append(f"Has tags you tend to dislike: {', '.join(t for t, _ in bad[:3])}")
+        if F.n_tags[i] < 4:
+            mism.append(f"Sparse metadata (only {int(F.n_tags[i])} tags known) — match is less certain")
+        if np.isnan(F.score[i]):
+            mism.append("No aggregate rating available")
+        conf = float(min(1.0, F.n_tags[i] / 12)) * 0.6 + 0.4 * (0 if np.isnan(F.score[i]) else 1)
+        sources = ["offline catalog"] + [r[0] for r in self.db.query(
+            "SELECT provider FROM anime_enrichment WHERE anime_id=? AND status='ok'", (aid,))]
+        return {"anime_id": aid, "rank": rank, "score": round(float(total[i]), 4), "title": F.titles[i],
+                "year": None if np.isnan(y) else int(y), "format": FORMATS[F.fmt[i]],
+                "explanation": {"reasons": reasons, "mismatches": mism, "matching_tags": matching,
+                                "related_library": [F.titles[s] for s in srcs], "signals": signals,
+                                "contributions": contrib, "metadata_confidence": round(conf, 2),
+                                "sources": sources, "popularity_percentile": round(float(1 - pr), 3)}}
+
+    def _shared_staff(self, aid: int, liked: list[int]) -> str | None:
+        if not liked:
+            return None
+        q = ",".join("?" * len(liked))
+        r = self.db.one(
+            f"SELECT s.name, x.role, a.title FROM anime_staff x JOIN anime_staff y ON y.staff_id=x.staff_id "
+            f"JOIN staff s ON s.id=x.staff_id JOIN anime a ON a.id=y.anime_id WHERE x.anime_id=? "
+            f"AND y.anime_id IN ({q}) AND x.role IN ('director','writer','original_creator','composer',"
+            f"'character_design') ORDER BY x.role='director' DESC LIMIT 1", (aid, *liked))
+        if r:
+            role = {"director": "director", "writer": "writer", "original_creator": "creator",
+                    "composer": "composer", "character_design": "character designer"}[r["role"]]
+            return f"Shares a {role} ({r['name']}) with {r['title']}"
+        r = self.db.one(
+            f"SELECT st.name, a.title FROM anime_studios x JOIN anime_studios y ON y.studio_id=x.studio_id "
+            f"JOIN studios st ON st.id=x.studio_id JOIN anime a ON a.id=y.anime_id WHERE x.anime_id=? "
+            f"AND x.role='studio' AND y.role='studio' AND y.anime_id IN ({q}) LIMIT 1", (aid, *liked))
+        if r:
+            return f"Same studio ({r['name']}) as {r['title']}"
+        return None
+
+    # ----------------------------------------------------------------- save
+    def _save(self, p: RecParams, seed: int, items: list[dict], note: str | None) -> int:
+        with self.db.tx():
+            rid = self.db.execute("INSERT INTO rec_runs(created_at, mode, params, seed, note, name) VALUES (?,?,?,?,?,?)",
+                                  (time.time(), p.mode, p.model_dump_json(), seed, note, p.name)).lastrowid
+            self.db.executemany(
+                "INSERT INTO rec_items(run_id, anime_id, rank, score, signals, explanation) VALUES (?,?,?,?,?,?)",
+                [(rid, it["anime_id"], it["rank"], it["score"], jdump(it["explanation"]["signals"]),
+                  jdump(it["explanation"])) for it in items])
+        return rid
+
+
+# ---------------------------------------------------------------------------
+# Run/session helpers used by interfaces
+# ---------------------------------------------------------------------------
+
+def refresh_clusters(db: Database) -> list[dict]:
+    F = load_features(db)
+    m = build_model(db, F)
+    cl = cluster_tastes(F, m.weights)
+    save_auto_profiles(db, cl)
+    return [{"name": c.name, "size": len(c.members), "tags": c.top_tags,
+             "members": [F.titles[F.index[a]] for a in c.members[:8]]} for c in cl]
+
+
+def run_items(db: Database, run_id: int, status: str | None = None) -> list[dict]:
+    q = ("SELECT ri.*, a.title, a.year, a.format, a.episodes, a.thumbnail_url, a.score AS agg_score "
+         "FROM rec_items ri JOIN anime a ON a.id=ri.anime_id WHERE ri.run_id=?")
+    params: list = [run_id]
+    if status:
+        q += " AND ri.status=?"
+        params.append(status)
+    out = []
+    for r in db.query(q + " ORDER BY ri.rank", params):
+        d = dict(r)
+        d["explanation"] = jload(d["explanation"], {})
+        d["signals"] = jload(d["signals"], {})
+        out.append(d)
+    return out
+
+
+def decide(db: Database, run_id: int, anime_id: int, status: str) -> None:
+    """Record a review decision on a recommendation (persists across sessions)."""
+    from ..library import Library
+    lib = Library(db)
+    db.execute("UPDATE rec_items SET status=?, decided_at=? WHERE run_id=? AND anime_id=?",
+               (status, time.time(), run_id, anime_id))
+    kind = {"accepted": "accept", "rejected": "reject", "watchlist": "save_later", "watched": "watched",
+            "non_anime": "non_anime", "skipped": "skip", "more_like": "more_like", "less_like": "less_like",
+            "hide_franchise": "hide_franchise"}.get(status)
+    if kind:
+        lib.feedback(anime_id, kind, context={"run_id": run_id})
+
+
+def undo_decision(db: Database, run_id: int) -> dict | None:
+    from ..library import Library
+    r = db.one("SELECT anime_id FROM rec_items WHERE run_id=? AND status!='pending' ORDER BY decided_at DESC LIMIT 1",
+               (run_id,))
+    if not r:
+        return None
+    db.execute("UPDATE rec_items SET status='pending', decided_at=NULL WHERE run_id=? AND anime_id=?",
+               (run_id, r["anime_id"]))
+    last = db.one("SELECT id FROM feedback WHERE anime_id=? AND undone=0 ORDER BY id DESC LIMIT 1", (r["anime_id"],))
+    if last:
+        Library(db).undo_last_feedback() if db.scalar("SELECT max(id) FROM feedback WHERE undone=0") == last["id"] \
+            else db.execute("UPDATE feedback SET undone=1 WHERE id=?", (last["id"],))
+    db.execute("DELETE FROM rec_decisions WHERE anime_id=?", (r["anime_id"],))
+    return dict(r)

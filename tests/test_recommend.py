@@ -1,0 +1,144 @@
+"""Recommendation engine on the deterministic fixture catalog."""
+
+from __future__ import annotations
+
+import pytest
+
+from animehound.library import Library
+from animehound.recommend.engine import Recommender, RecParams, decide, refresh_clusters, run_items
+from animehound.recommend.profile import cluster_tastes, save_manual_profile, training_weights
+from animehound.recommend.features import load_features
+
+
+def aid(db, title):
+    a = db.scalar("SELECT id FROM anime WHERE title=?", (title,))
+    assert a, title
+    return a
+
+
+@pytest.fixture
+def rated(db):
+    lib = Library(db)
+    for t, r in [("NHK ni Youkoso!", 10), ("Serial Experiments Lain", 9), ("Mousou Dairinin", 9),
+                 ("Hidamari Sketch", 8), ("Nichijou", 9), ("Odd Taxi", 10), ("Beastars", 8),
+                 ("Generic Isekai Power Fantasy", 2)]:
+        lib.set_rating([aid(db, t)], r)
+    return lib
+
+
+def titles(res):
+    return [i["title"] for i in res.items]
+
+
+def test_never_fabricates_and_explains_shortfall(db, rated):
+    res = Recommender(db).run(RecParams(count=1000, seed=1))
+    catalog = {r[0] for r in db.query("SELECT title FROM anime")}
+    assert set(titles(res)) <= catalog
+    assert len(res.items) < 1000 and res.note and "Only" in res.note
+
+
+def test_excludes_rated_owned_and_rejected(db, rated):
+    r = Recommender(db).run(RecParams(count=30, seed=1))
+    assert "NHK ni Youkoso!" not in titles(r)
+    victim = r.items[0]["anime_id"]
+    decide(db, r.run_id, victim, "rejected")
+    r2 = Recommender(db).run(RecParams(count=30, seed=1))
+    assert victim not in [i["anime_id"] for i in r2.items]
+
+
+def test_deterministic_with_seed(db, rated):
+    a = Recommender(db).run(RecParams(mode="roulette", count=5, seed=42), save=False)
+    b = Recommender(db).run(RecParams(mode="roulette", count=5, seed=42), save=False)
+    assert titles(a) == titles(b)
+
+
+def test_relevance_ordering(db, rated):
+    r = Recommender(db).run(RecParams(count=10, seed=1))
+    top = titles(r)[:6]
+    # psychological/surreal/existential favourites -> similar titles rank high
+    assert {"Texhnolyze", "Kaiba", "Yojouhan Shinwa Taikei", "Mononoke", "Bokurano", "Cat Soup",
+            "Haibane Renmei", "Angel's Egg", "Perfect Blue"} & set(top)
+    assert "Sore ike! Generic Kids Show" not in top
+
+
+def test_explanations_are_specific(db, rated):
+    r = Recommender(db).run(RecParams(count=5, seed=1))
+    for it in r.items:
+        ex = it["explanation"]
+        assert ex["reasons"] and "signals" in ex and "metadata_confidence" in ex
+        assert not any("may like this anime because it matches your interests" in x for x in ex["reasons"])
+
+
+def test_franchise_dedupe(db, rated):
+    r = Recommender(db).run(RecParams(count=40, seed=1, include_franchise_installments=True))
+    fr = [db.scalar("SELECT franchise_id FROM anime WHERE id=?", (i["anime_id"],)) for i in r.items]
+    assert len(fr) == len(set(fr))
+
+
+def test_negative_feedback_does_not_eliminate_shared_trait(db, rated):
+    # disliking one comedy must not remove every comedy
+    Library(db).feedback(aid(db, "Pop Team Epic"), "disliked")
+    r = Recommender(db).run(RecParams(count=40, seed=1))
+    comedies = [t for t in titles(r) if t in ("Azumanga Daioh", "Popee the Performer", "Aggretsuko",
+                                               "Kemono Friends", "Dead Leaves")]
+    assert comedies
+
+
+def test_more_like_and_modes(db, rated):
+    rec = Recommender(db)
+    r = rec.run(RecParams(mode="more_like", seed_anime=[aid(db, "Hidamari Sketch")], count=5, seed=1,
+                          include_franchise_installments=True))
+    assert r.items and r.items[0]["title"].startswith("Hidamari Sketch")
+    ova = rec.run(RecParams(mode="obscure_ova", count=10, seed=1))
+    assert all(i["format"] in ("OVA", "ONA", "SPECIAL", "MOVIE") for i in ova.items)
+    retro = rec.run(RecParams(mode="retro", decades=[1980, 1990], count=10, seed=1))
+    assert all(i["year"] and 1980 <= i["year"] < 2000 for i in retro.items)
+    mood = rec.run(RecParams(mode="mood", mood_tags=["cozy", "iyashikei"], count=5, seed=1))
+    assert {"Aria the Animation", "Yokohama Kaidashi Kikou", "Mushishi"} & set(titles(mood))
+    gems = rec.run(RecParams(mode="hidden_gems", count=10, seed=1))
+    assert gems.items
+
+
+def test_donghua_and_western_excluded_by_default(db, rated):
+    r = Recommender(db).run(RecParams(count=100, seed=1))
+    assert "Mo Dao Zu Shi" not in titles(r) and "Avatar: The Last Airbender" not in titles(r)
+
+
+def test_clusters_and_profiles(db, rated):
+    F = load_features(db)
+    cl = cluster_tastes(F, training_weights(db))
+    assert len(cl) >= 2
+    assert refresh_clusters(db)
+    pid = save_manual_profile(db, "cozy animals", [aid(db, "Kemono Friends")], ["animal characters", "cozy"])
+    r = Recommender(db).run(RecParams(profiles=[pid], count=5, seed=1))
+    assert r.items
+
+
+def test_rediscover_and_complete(db, rated):
+    # owned-but-unwatched: pretend we own Mushishi via user status None
+    lib = Library(db)
+    db.execute("INSERT INTO library_roots(path, kind) VALUES ('/x', 'torrent')")
+    db.execute("INSERT INTO releases(root_id, path, name, is_dir, auto_class, auto_anime_id, first_seen, last_seen)"
+               " VALUES (1, '/x/m', 'Mushishi', 1, 'anime', ?, 0, 0)", (aid(db, "Mushishi"),))
+    db.execute("INSERT INTO releases(root_id, path, name, is_dir, auto_class, auto_anime_id, first_seen, last_seen)"
+               " VALUES (1, '/x/h', 'Hidamari', 1, 'anime', ?, 0, 0)", (aid(db, "Hidamari Sketch"),))
+    r = Recommender(db).run(RecParams(mode="rediscover", count=5, seed=1))
+    assert titles(r) == ["Mushishi"]
+    c = Recommender(db).run(RecParams(mode="complete", count=5, seed=1))
+    assert {"Hidamari Sketch x 365", "Hidamari Sketch x Hoshimittsu"} <= set(titles(c))
+    assert run_items(db, c.run_id)
+    lib.feedback(None, "hide_franchise", target=str(db.scalar("SELECT franchise_id FROM anime WHERE id=?",
+                                                               (aid(db, "Hidamari Sketch"),))))
+    c2 = Recommender(db).run(RecParams(mode="complete", count=5, seed=1))
+    assert not any(t.startswith("Hidamari") for t in titles(c2))
+
+
+def test_review_session_persists_and_undo(db, rated):
+    r = Recommender(db).run(RecParams(count=5, seed=1))
+    a = r.items[0]["anime_id"]
+    decide(db, r.run_id, a, "watchlist")
+    assert run_items(db, r.run_id, "watchlist")[0]["anime_id"] == a
+    from animehound.recommend.engine import undo_decision
+    undo_decision(db, r.run_id)
+    assert not run_items(db, r.run_id, "watchlist")
+    assert db.scalar("SELECT count(*) FROM rec_decisions WHERE anime_id=?", (a,)) == 0

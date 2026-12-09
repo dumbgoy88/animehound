@@ -89,6 +89,15 @@ META_TAGS = {
     "based on a video game", "based on a visual novel", "based on a web novel",
     "based on a webtoon", "based on a 4-koma manga", "novel", "light novel",
     "visual novel", "video game", "4-koma", "anime influenced", "foreign",
+    # low-information / bookkeeping tags (AniDB-style meta)
+    "award winning", "plot continuity", "footage reuse", "season", "diva", "male protagonist",
+    "female protagonist", "primarily adult cast", "primarily female cast", "primarily male cast",
+    "predominantly female cast", "predominantly male cast", "primarily teen cast", "primarily child cast",
+    "heterosexual", "urban", "cast", "setting", "themes", "elements", "maintenance tags", "origin",
+    "target audience", "technical aspects", "unsorted", "content indicators", "dynamic", "new",
+    "censored uncensored version", "cgi", "3d cg animation", "multiple versions", "remake", "sequel",
+    "prequel", "spin-off", "recap", "crossover", "collaboration", "advertisement", "promotional",
+    "aniplex", "tv anime", "anime original", "manga adaptation", "light novel adaptation",
 }
 
 GENRE_TAGS = {
