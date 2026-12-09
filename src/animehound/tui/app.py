@@ -46,7 +46,8 @@ Button {{ margin: 0 1; }}
 HELP = """
 # AnimeHound keys
 
-**Global**: `1` Dashboard · `2` Library · `3` Review · `4` Organize · `5` Discover · `6` Duplicates · `7` History · `?` help · `q` quit
+**Global**: `1`/`F1` Dashboard · `2`/`F2` Library · `3`/`F3` Review · `4`/`F4` Organize · `5`/`F5` Discover · `6`/`F6` Duplicates · `7`/`F7` History · `?` help · `q` quit
+(inside the Library list the digit keys rate, so use `F1`–`F7` there)
 
 **Lists**: `j/k` move · `g/G` top/bottom · `space` select · `ctrl+a` select all visible · `/` search · `esc` clear selection
 
@@ -889,6 +890,8 @@ class AnimeHoundTUI(App):
         Binding("3", "tab('review')", "Review", show=False), Binding("4", "tab('org')", "Organize", show=False),
         Binding("5", "tab('disc')", "Discover", show=False), Binding("6", "tab('dup')", show=False),
         Binding("7", "tab('hist')", show=False), Binding("question_mark", "help", "Help"),
+        *[Binding(f"f{i}", f"tab('{t}')", show=False) for i, t in
+          enumerate(("dash", "lib", "review", "org", "disc", "dup", "hist"), 1)],
         Binding("S", "scan", "Scan", show=False), Binding("C", "catalog", show=False), Binding("q", "quit", "Quit"),
     ]
 

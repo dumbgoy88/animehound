@@ -1,0 +1,335 @@
+"""Shared GUI building blocks: theme, table model, workers, artwork loader."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import traceback
+from typing import Any, Callable
+
+from PySide6.QtCore import (QAbstractTableModel, QModelIndex, QObject, QRunnable, QSize, QSortFilterProxyModel,
+                            Qt, QThreadPool, QTimer, Signal)
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPixmap
+from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu,
+                               QMessageBox, QPushButton, QTableView, QToolButton, QVBoxLayout, QWidget)
+
+from ..core import App as Core
+
+PINK, MINT, LAV, PEACH, SKY = "#f4a7c3", "#a8e6cf", "#c3b1e1", "#ffd3b6", "#a7c7f4"
+BG, BG2, BG3, FG, MUTED = "#1b1b24", "#23232f", "#2c2c3b", "#e8e6f0", "#8a8aa0"
+
+
+def stylesheet(accent: str = PINK) -> str:
+    return f"""
+    QWidget {{ background: {BG}; color: {FG}; font-size: 10.5pt; }}
+    QMainWindow::separator {{ background: {BG3}; width: 1px; }}
+    QListWidget#nav {{ background: {BG2}; border: none; padding: 6px; outline: none; }}
+    QListWidget#nav::item {{ padding: 7px 10px; border-radius: 8px; margin: 1px 0; }}
+    QListWidget#nav::item:selected {{ background: {BG3}; color: {accent}; }}
+    QListWidget#nav::item:hover {{ background: #2a2a38; }}
+    QTableView, QTreeWidget, QListView, QTextBrowser, QPlainTextEdit {{ background: {BG2}; border: 1px solid {BG3};
+        border-radius: 8px; gridline-color: {BG3}; selection-background-color: #4a3a60; alternate-background-color: #20202b; }}
+    QHeaderView::section {{ background: {BG3}; color: {MUTED}; border: none; padding: 4px 6px; }}
+    QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{ background: {BG2}; border: 1px solid {BG3}; border-radius: 6px;
+        padding: 4px 8px; }}
+    QLineEdit:focus, QComboBox:focus {{ border-color: {accent}; }}
+    QPushButton, QToolButton {{ background: {BG3}; border: 1px solid #3a3a4c; border-radius: 7px; padding: 5px 12px; }}
+    QPushButton:hover, QToolButton:hover {{ border-color: {accent}; }}
+    QPushButton#primary {{ background: {accent}; color: #1b1b24; font-weight: bold; border: none; }}
+    QPushButton#danger {{ background: #e57373; color: #1b1b24; font-weight: bold; border: none; }}
+    QLabel#h1 {{ font-size: 17pt; font-weight: bold; color: {accent}; }}
+    QLabel#muted {{ color: {MUTED}; }}
+    QLabel#card {{ background: {BG2}; border: 1px solid {BG3}; border-radius: 10px; padding: 12px; }}
+    QProgressBar {{ background: {BG2}; border: 1px solid {BG3}; border-radius: 6px; text-align: center; }}
+    QProgressBar::chunk {{ background: {accent}; border-radius: 6px; }}
+    QTabBar::tab {{ background: {BG2}; padding: 6px 14px; border-top-left-radius: 8px; border-top-right-radius: 8px; }}
+    QTabBar::tab:selected {{ background: {BG3}; color: {accent}; }}
+    QSplitter::handle {{ background: {BG3}; }}
+    QScrollBar:vertical {{ background: {BG}; width: 10px; }} QScrollBar::handle:vertical {{ background: #3a3a4c; border-radius: 5px; min-height: 30px; }}
+    QStatusBar {{ background: {BG2}; color: {MUTED}; }}
+    QMenu {{ background: {BG2}; border: 1px solid {BG3}; }} QMenu::item:selected {{ background: {BG3}; }}
+    QCheckBox::indicator:checked {{ background: {accent}; border-radius: 3px; }}
+    """
+
+
+def human(n) -> str:
+    n = float(n or 0)
+    for u in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if n < 1024:
+            return f"{n:.0f} {u}" if u == "B" else f"{n:.1f} {u}"
+        n /= 1024
+    return f"{n:.1f} PiB"
+
+
+# ---------------------------------------------------------------------------
+# Workers (each opens its own DB connection)
+# ---------------------------------------------------------------------------
+
+class _Signals(QObject):
+    done = Signal(object)
+    error = Signal(str)
+    progress = Signal(int, int, str)
+
+
+class Worker(QRunnable):
+    """Run ``fn(core, progress)`` in the thread pool with a private Core/DB."""
+
+    def __init__(self, paths, fn: Callable, on_done: Callable | None = None, on_error: Callable | None = None,
+                 on_progress: Callable | None = None):
+        super().__init__()
+        self.paths, self.fn = paths, fn
+        self.signals = _Signals()
+        if on_done:
+            self.signals.done.connect(on_done)
+        if on_error:
+            self.signals.error.connect(on_error)
+        if on_progress:
+            self.signals.progress.connect(on_progress)
+        self.cancelled = False
+
+    def run(self) -> None:
+        core = Core(paths=self.paths)
+        try:
+            res = self.fn(core, lambda i, n, msg="": self.signals.progress.emit(int(i), int(n or 0), str(msg)))
+            self.signals.done.emit(res)
+        except Exception as e:  # noqa: BLE001 - surfaced to the UI
+            traceback.print_exc()
+            self.signals.error.emit(f"{type(e).__name__}: {e}")
+        finally:
+            try:
+                core.db.close()
+            except Exception:
+                pass
+
+
+def run_bg(widget: QWidget, fn, on_done=None, on_progress=None) -> Worker:
+    w = Worker(widget.window().core.paths, fn, on_done,
+               lambda msg: QMessageBox.warning(widget, "AnimeHound", msg), on_progress)
+    QThreadPool.globalInstance().start(w)
+    return w
+
+
+# ---------------------------------------------------------------------------
+# Generic dict table model
+# ---------------------------------------------------------------------------
+
+class DictTableModel(QAbstractTableModel):
+    """Columns: list of (key, header, formatter|None)."""
+
+    def __init__(self, columns: list[tuple], parent=None):
+        super().__init__(parent)
+        self.columns = columns
+        self.rows: list[dict] = []
+        self.icon_fn: Callable[[dict], QIcon | None] | None = None
+        self.color_fn: Callable[[dict, str], str | None] | None = None
+        self.checked: set = set()
+
+    def set_rows(self, rows: list[dict]) -> None:
+        self.beginResetModel()
+        self.rows = rows
+        self.endResetModel()
+
+    def rowCount(self, parent=QModelIndex()) -> int:
+        return 0 if parent.isValid() else len(self.rows)
+
+    def columnCount(self, parent=QModelIndex()) -> int:
+        return len(self.columns)
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        if role == Qt.DisplayRole and orientation == Qt.Horizontal:
+            return self.columns[section][1]
+        return None
+
+    def data(self, index: QModelIndex, role=Qt.DisplayRole) -> Any:
+        if not index.isValid():
+            return None
+        row = self.rows[index.row()]
+        key, _h, fmt = (self.columns[index.column()] + (None,))[:3]
+        v = row.get(key)
+        if role == Qt.DisplayRole:
+            if fmt:
+                return fmt(v, row)
+            if v is None:
+                return ""
+            if isinstance(v, float):
+                return f"{v:g}"
+            return str(v)
+        if role == Qt.UserRole:  # sort key
+            return v if v is not None else ""
+        if role == Qt.DecorationRole and index.column() == 0 and self.icon_fn:
+            return self.icon_fn(row)
+        if role == Qt.ForegroundRole and self.color_fn:
+            c = self.color_fn(row, key)
+            return QColor(c) if c else None
+        if role == Qt.ToolTipRole:
+            return str(v) if v is not None else None
+        return None
+
+    def row_at(self, i: int) -> dict:
+        return self.rows[i]
+
+
+class SortProxy(QSortFilterProxyModel):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setSortRole(Qt.UserRole)
+        self.setFilterCaseSensitivity(Qt.CaseInsensitive)
+        self.setFilterKeyColumn(-1)
+
+    def lessThan(self, a, b):
+        x, y = a.data(Qt.UserRole), b.data(Qt.UserRole)
+        try:
+            return x < y
+        except TypeError:
+            return str(x) < str(y)
+
+
+class TableView(QTableView):
+    def __init__(self, model: DictTableModel, parent=None):
+        super().__init__(parent)
+        self.src = model
+        self.proxy = SortProxy(self)
+        self.proxy.setSourceModel(model)
+        self.setModel(self.proxy)
+        self.setSortingEnabled(True)
+        self.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.setAlternatingRowColors(True)
+        self.verticalHeader().setVisible(False)
+        self.verticalHeader().setDefaultSectionSize(26)
+        self.horizontalHeader().setStretchLastSection(True)
+        self.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.setWordWrap(False)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+
+    def selected_rows(self) -> list[dict]:
+        rows = sorted({self.proxy.mapToSource(i).row() for i in self.selectionModel().selectedRows()})
+        return [self.src.row_at(r) for r in rows]
+
+    def current_row(self) -> dict | None:
+        i = self.currentIndex()
+        if not i.isValid():
+            return None
+        return self.src.row_at(self.proxy.mapToSource(i).row())
+
+    def autosize(self, max_width: int = 420) -> None:
+        self.resizeColumnsToContents()
+        for c in range(self.src.columnCount()):
+            if self.columnWidth(c) > max_width:
+                self.setColumnWidth(c, max_width)
+
+
+def add_shortcut(widget: QWidget, key: str, fn: Callable, text: str = "") -> QAction:
+    a = QAction(text or key, widget)
+    a.setShortcut(QKeySequence(key))
+    a.setShortcutContext(Qt.WidgetWithChildrenShortcut)
+    a.triggered.connect(fn)
+    widget.addAction(a)
+    return a
+
+
+def header(title: str, subtitle: str = "") -> QWidget:
+    w = QWidget()
+    lay = QVBoxLayout(w)
+    lay.setContentsMargins(0, 0, 0, 4)
+    h = QLabel(title)
+    h.setObjectName("h1")
+    lay.addWidget(h)
+    if subtitle:
+        s = QLabel(subtitle)
+        s.setObjectName("muted")
+        s.setWordWrap(True)
+        lay.addWidget(s)
+    return w
+
+
+def button(text: str, fn: Callable, primary: bool = False, danger: bool = False, tip: str = "") -> QPushButton:
+    b = QPushButton(text)
+    if primary:
+        b.setObjectName("primary")
+    if danger:
+        b.setObjectName("danger")
+    if tip:
+        b.setToolTip(tip)
+    b.clicked.connect(fn)
+    return b
+
+
+def confirm(parent, title: str, text: str) -> bool:
+    return QMessageBox.question(parent, title, text, QMessageBox.Yes | QMessageBox.No,
+                                QMessageBox.No) == QMessageBox.Yes
+
+
+# ---------------------------------------------------------------------------
+# Lazy artwork loader (disk cache; only requested for visible rows)
+# ---------------------------------------------------------------------------
+
+class _ArtSignals(QObject):
+    loaded = Signal(str)
+
+
+class _ArtJob(QRunnable):
+    def __init__(self, url: str, path: str, sig: _ArtSignals):
+        super().__init__()
+        self.url, self.path, self.sig = url, path, sig
+
+    def run(self) -> None:
+        import httpx
+        try:
+            r = httpx.get(self.url, timeout=15, follow_redirects=True,
+                          headers={"User-Agent": "AnimeHound/0.1 (personal library manager)"})
+            if r.status_code == 200 and r.headers.get("content-type", "").startswith("image/") and len(r.content) < 3_000_000:
+                tmp = self.path + ".part"
+                with open(tmp, "wb") as fh:
+                    fh.write(r.content)
+                os.replace(tmp, self.path)
+                self.sig.loaded.emit(self.url)
+        except Exception:
+            pass
+
+
+class Artwork(QObject):
+    updated = Signal()
+
+    def __init__(self, cache_dir, enabled: bool = True):
+        super().__init__()
+        self.dir = str(cache_dir)
+        os.makedirs(self.dir, exist_ok=True)
+        self.enabled = enabled
+        self.mem: dict[str, QPixmap] = {}
+        self.pending: set[str] = set()
+        self.pool = QThreadPool()
+        self.pool.setMaxThreadCount(4)
+        self.sig = _ArtSignals()
+        self.sig.loaded.connect(self._loaded)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(150)
+        self._timer.timeout.connect(self.updated.emit)
+
+    def _path(self, url: str) -> str:
+        return os.path.join(self.dir, hashlib.sha1(url.encode()).hexdigest() + ".img")
+
+    def get(self, url: str | None, size: QSize) -> QPixmap | None:
+        if not url:
+            return None
+        key = f"{url}@{size.width()}"
+        if key in self.mem:
+            return self.mem[key]
+        p = self._path(url)
+        if os.path.exists(p):
+            pm = QPixmap(p)
+            if not pm.isNull():
+                pm = pm.scaled(size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                if len(self.mem) > 2000:
+                    self.mem.clear()
+                self.mem[key] = pm
+                return pm
+        if self.enabled and url not in self.pending and url.startswith("https://"):
+            self.pending.add(url)
+            self.pool.start(_ArtJob(url, p, self.sig))
+        return None
+
+    def _loaded(self, url: str) -> None:
+        self.pending.discard(url)
+        self._timer.start()
