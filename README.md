@@ -42,7 +42,7 @@ animehound-tui
 animehound-gui
 ```
 
-The GUI entry point requires two modules missing from this checkout, `gui.pages_extra` and `gui.wizard`. Use the CLI or TUI here.
+The Qt GUI includes a first-run Setup Wizard and 17 pages. Ctrl+1 through Ctrl+9 switch the first nine pages. The [user guide](USER_GUIDE.md#set-up-and-scan) lists the pages and shortcuts.
 
 ## CLI commands
 
@@ -62,12 +62,16 @@ Run `animehound COMMAND --help` for flags. With no command, `animehound` opens t
 | `duplicates` | Report duplicate releases, hardlinks, and optional byte-level duplicate candidates. |
 | `library` | List library entries with search, status, ownership, and sort options. |
 | `rate` | Set ratings, watch status, favorites, personal tags, or feedback. |
-| `recommend` | Generate and save recommendations with match explanations. |
+| `recommend` | Generate and save recommendations with match explanations, tag filters, and weight presets. |
+| `collections [NAME]` | List smart collections or show the titles in a named collection. |
+| `rules list\|add\|remove` | Manage permanent classification rules. |
+| `tags list\|add\|rename\|merge\|delete\|weight\|group\|starter` | Manage personal tags, weights, and groups or install starter tags. |
+| `embed` | Build text embeddings for semantic similarity with `ai.enabled` set to true. |
 | `profiles` | List taste profiles or refresh automatic clusters. |
 | `completeness` | Report missing episodes and optional franchise gaps. |
 | `export` | Export library data, reports, watch lists, or a backup archive. |
 | `import` | Import watch status, progress, and scores from MAL XML or AniList JSON. |
-| `enrich` | Fetch additional metadata for selected or user-relevant catalog titles. |
+| `enrich` | Fetch additional metadata for selected titles or use `--relevant` for library titles, rated titles, and recent recommendation candidates. |
 | `torrents sync\|list\|add-client` | Refresh or list snapshots, or configure a torrent client. |
 | `watch` | Run a polling watcher on torrent and incoming roots. |
 | `backup` | Create or restore a SQLite snapshot. |
@@ -98,7 +102,7 @@ api_key = "YOUR_TMDB_API_KEY"
 api_key = "YOUR_ENDPOINT_API_KEY"
 ```
 
-The MAL client ID opts into official MAL metadata enrichment when online enrichment runs. The TMDB credential configures a lookup helper that is currently available in code. The optional AI key authenticates to the endpoint configured under `[ai]` in `config.toml`.
+The MAL client ID opts into official MAL metadata enrichment when online enrichment runs. A TMDB key or read token enables an optional classification check for weak catalog matches (score below 0.9). A confident TMDB match to live action or non-Japanese animation lowers anime confidence. The optional AI key authenticates to the endpoint configured under `[ai]` in `config.toml`.
 
 ## Uninstall and keep your data
 

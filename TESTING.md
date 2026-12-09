@@ -6,12 +6,15 @@ Run the default suite from the repository root with Python 3.14 or newer and uv.
 uv run pytest -q
 ```
 
-Pytest deselects tests marked `network` by default. To narrow the default run, pass a module path, such as `uv run pytest -q tests/test_organize.py`.
+The default suite passes 134 tests. Pytest deselects tests marked `network` by default. To narrow the default run, pass a module path, such as `uv run pytest -q tests/test_organize.py`.
 
 ## Test modules
 
 | Module | Coverage |
 | --- | --- |
+| `test_artwork.py` | Public URL checks, image normalization and limits, and failed fetch cooldown. |
+| `test_automation.py` | Manual watcher mode versus an `auto_hardlink` rule, recovery after SIGKILL during a copy, and TMDB evidence for weak versus strong catalog matches. |
+| `test_gui_smoke.py` | Offscreen loading of all 17 pages, selected page actions, and Setup Wizard construction. |
 | `test_bencode.py` | Bencode round trips, invalid input and resource limits, torrent layouts, metadata, and unsafe path detection. |
 | `test_export_service.py` | Library and report exports, explicit and latest recommendation runs, backup consistency and secret exclusion, watch-list round trips, and generic XML rejection. |
 | `test_exports.py` | Table formats and HTML escaping, MAL XML round trips and document validation, and AniList collection parsing. |
@@ -22,6 +25,8 @@ Pytest deselects tests marked `network` by default. To narrow the default run, p
 | `test_recommend.py` | Grounded results, seeded ordering, exclusions, diversity by franchise, explanations, negative feedback, modes, profiles, and persisted review with undo. |
 | `test_scan_classify.py` | Read-only and incremental scanning, classifications, overrides, exclusion rules, disconnected and nested roots, mixed torrents, and cancellation. |
 | `test_torrent_clients.py` | Mocked qBittorrent, Transmission, Deluge, and rTorrent protocol handling, authentication and errors, torrent and file lists, and action requests. |
+
+Run the desktop smoke test with `QT_QPA_PLATFORM=offscreen uv run pytest -q tests/test_gui_smoke.py`. GUI verification is offscreen only.
 
 ## Fixtures and mocks
 
@@ -40,10 +45,20 @@ Run destructive filesystem tests only inside temporary directories created for t
 
 ## Benchmark
 
-When the pending benchmark script lands, run this from the repository root to request a synthetic workload of 20,000 releases.
+Run the synthetic benchmark from the repository root. It uses sparse files and an isolated temporary `ANIMEHOUND_HOME`. Omit `--catalog` to let the script fetch the offline catalog. Use `--episodes` to set the number of episodes per batch release (default six) and `--keep` to retain the generated data.
 
 ```sh
-uv run python scripts/benchmark.py --releases 20000
+uv run python scripts/benchmark.py --releases 8000 --catalog /path/to/anime-offline-database-minified.json
 ```
 
-This checkout does not yet contain `scripts/benchmark.py`.
+Reference run on a Ryzen 7950X3D with 8,000 synthetic releases, 32,000 sparse files, and a 41,537-entry catalog.
+
+| Measurement | Result |
+| --- | --- |
+| Catalog import | 11 s |
+| Initial scan | 27 s (~300 releases/s) |
+| Unchanged rescan | 0.4 s |
+| Plan generation (18,500 items) | 0.9 s |
+| 1,000 recommendations | ~2.4 s |
+| Library listing | 0.6 s |
+| Peak RSS | ~730 MiB |

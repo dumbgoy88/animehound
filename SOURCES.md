@@ -16,9 +16,9 @@ Recognized IDs include AniDB, AniList, Anime-Planet, AnimeCountdown, Anime News 
 | Jikan v4 | Unofficial MyAnimeList API for anime details and recommendations by MAL ID. [Jikan API](https://docs.api.jikan.moe/) |
 | MyAnimeList v2 | Official metadata API, enabled in the default enrichment set when a client ID is configured. [MAL API v2](https://myanimelist.net/apiconfig/references/api/v2) |
 | Kitsu | Anime details by numeric Kitsu ID. Disabled by default and available through explicit provider selection in code. [Kitsu API docs](https://kitsu.docs.apiary.io/) |
-| TMDB v3 | Optional credentialed movie/TV lookup helper and classification evidence function. The current scanner and CLI do not invoke it. [TMDB developer documentation](https://developer.themoviedb.org/docs/faq) |
+| TMDB v3 | Optional movie/TV lookup for eligible video releases with catalog scores below 0.9 when credentials are configured. A confident live-action or non-Japanese animation match lowers anime confidence. [TMDB developer documentation](https://developer.themoviedb.org/docs/faq) |
 
-AniList forbids mass collection. Normal enrichment targets titles in the library, personal entries, and recent recommendation candidates. The CLI also accepts explicit IDs. There is no automatic full-catalog crawl. AnimeHound batches up to 50 IDs per AniList request and limits that provider to 30 requests per minute. AniList documents a regular limit of 90 per minute and a temporary degraded limit of 30. [AniList terms](https://docs.anilist.co/guide/terms-of-use) · [AniList rate limits](https://docs.anilist.co/guide/rate-limiting)
+AniList forbids mass collection. `animehound enrich --relevant` targets library titles, rated titles, and recent recommendation candidates. The CLI also accepts explicit IDs. Enrichment never crawls the full catalog. AnimeHound batches up to 50 IDs per AniList request and limits that provider to 30 requests per minute. AniList documents a regular limit of 90 per minute and a temporary degraded limit of 30. [AniList terms](https://docs.anilist.co/guide/terms-of-use) · [AniList rate limits](https://docs.anilist.co/guide/rate-limiting)
 
 > This product uses the TMDB API but is not endorsed or certified by TMDB.
 
@@ -31,13 +31,17 @@ AniList forbids mass collection. Normal enrichment targets titles in the library
 | Jikan | MAL anime IDs for details and recommendations. |
 | Kitsu | Kitsu anime IDs for details. |
 | MyAnimeList API | Numeric MAL anime IDs and the configured MAL client ID in the request header. |
-| TMDB | A normalized title, optional year, and the configured API key or read token when the lookup helper is called. |
+| TMDB | A normalized title, optional year, and the configured API key or read token when checking a weak catalog match. |
 | Artwork hosts | HTTPS requests to the selected catalog image URLs. |
 | Configured torrent client | Connection and authentication data and torrent identifiers for queries. An explicitly applied relocation also sends the client-side destination and action requests. |
-| OpenAI-compatible AI endpoint | The query text and parser prompt for AI-assisted `ask`, plus an optional bearer key. If the embedding builder is called, it sends catalog text such as titles, tags, synopses, and related titles. |
+| OpenAI-compatible AI endpoint | The query text and parser prompt for AI-assisted `ask`, plus an optional bearer key. When `animehound embed` runs with `ai.enabled`, it sends catalog text such as titles, tags, synopses, and related titles. |
 | Browser link destinations | Provider page URLs opened at the user's request, such as a MAL title page. |
 
 Public metadata lookups send identifiers and search terms. Media files, ratings, and tags are stored locally by AnimeHound. Rules-based `ask`, scans against an existing catalog, and recommendation scoring can run locally. Set `[providers] offline_only = true` to disable provider networking, and control artwork, AI, torrent endpoints, and the initial catalog download independently.
+
+## Cover artwork
+
+The GUI and TUI share the cover cache in `library/artwork.py`, ported from the author's manga_maintainer project. Downloads require public HTTPS, with DNS checks and validation on every redirect. The cache enforces an image MIME allowlist and a 3 MiB download cap, guards against decompression bombs and excessive pixel counts, stores normalized PNG thumbnails, evicts least-recently-used data above 256 MiB, and applies a cooldown to failed fetches. Set `fetch_artwork = false` to use locally cached covers only.
 
 ## Python dependencies
 

@@ -5,23 +5,25 @@
 | Subsystem | Implemented |
 | --- | --- |
 | Catalog and settings | Offline catalog import and search, XDG configuration and credentials, optional enrichment, and SQLite migrations and backups. |
-| Scan and review | Incremental scans, availability tracking, catalog and filename classification, review queues, persistent corrections, and exclusion rules. |
-| Organization | Saved dry-run plans, templates, file capability checks, manual approval, journaled filesystem operations, crash recovery, and verified rollback. |
+| Scan and review | Incremental scans, availability tracking, catalog and filename classification, review queues, persistent corrections, classification rules, and optional TMDB evidence for weak matches. |
+| Organization | Saved dry-run plans, templates including Jellyfin, Plex, and Kodi episode naming, file capability checks, manual approval, journaled filesystem operations, crash recovery, and verified rollback. |
 | Torrent clients | Snapshot adapters, file ownership and path mappings, and explicit relocation with polling, recheck, and file verification. |
-| Interfaces | CLI setup and core commands, Textual TUI with Kitty cover support and fallback, and Qt dashboard, library, review, organize, and recommendation page implementations. |
-| Discovery | Hybrid recommendations, modes and filters, taste profiles and clusters, saved runs and rapid review, and optional AI-assisted query parsing. |
-| Collection management | Ratings, favorites, watch status and tags, missing-episode and franchise reports, duplicate comparisons, exports, explicit media probing, and playback. |
+| Interfaces | CLI setup and management commands, Textual TUI with terminal covers, and 17 Qt pages with a first-run Setup Wizard. The GUI and TUI share a hardened cover cache. |
+| Discovery | Hybrid recommendations, modes and tag filters, signal weight presets, taste profiles and clusters, saved runs and rapid review, grounded natural-language queries, and CLI embedding generation. |
+| Collection management | Ratings, favorites, watch status, tag management, smart collections, release counts that exclude organized library copies, missing-episode and franchise reports, duplicate comparisons, exports, explicit media probing, and playback. |
 | Automation and portability | Optional watcher and daily scan units, enabled-rule organization, watch-list interchange, and backup archives excluding secrets. |
+
+The default suite passes 134 tests. [Benchmark usage and reference results](TESTING.md#benchmark)
 
 ## Known limitations
 
 - Popularity uses an offline estimate until enriched. Franchise grouping relies on heuristics over untyped offline relationships, so related titles can be missed or grouped imperfectly.
-- Relocation requires a live configured client. Protocol tests use mocks, and real-client relocation is unverified. Client relocation sits outside filesystem journal rollback and is never automatic.
-- GUI verification in this checkout is headless only. Startup fails because `gui.pages_extra` is missing, and the first-run path also references a missing `gui.wizard`. CLI setup and the TUI are available.
+- Relocation requires a live configured client. Torrent client protocol tests use mocks. Live client connections and relocation remain unverified. Client relocation sits outside filesystem journal rollback and is never automatic.
+- GUI verification is offscreen only. The smoke test loads all pages and constructs the Setup Wizard.
 - The watcher polls and reconciles torrent and incoming roots. Automatic organization requires explicit rules and is limited to hardlinks, reflinks, copies, and symlinks.
-- Live MAL and TMDB requests are unverified. Mock tests cover their adapters. TMDB lookup and classification evidence exist as helpers without a call from the scan or enrichment CLI workflow.
+- Live MAL and TMDB requests are unverified. Mock tests cover their adapters.
 - ffprobe stream metadata becomes available after `animehound probe`. Scans use filename hints. Episode completeness is per catalog entry, and duplicate cleanup is report-only.
-- Embedding helpers can build and store vectors. This checkout has no CLI or GUI command for building them and is still missing the benchmark script.
+- Natural-language queries use a rule-based parser without an LLM. Embedding generation is available from the CLI. A management UI remains open.
 
 ## Architectural decisions
 
