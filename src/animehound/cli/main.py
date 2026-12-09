@@ -350,11 +350,32 @@ def cmd_library(app: App, a) -> int:
 
 def cmd_recommend(app: App, a) -> int:
     from ..recommend.engine import RecParams
+    if a.preset:
+        row = app.db.one("SELECT params FROM presets WHERE kind='discovery' AND name=?", (a.preset,))
+        if not row:
+            err.print(f"no preset named {a.preset!r}")
+            return 1
+        p = RecParams.model_validate_json(row["params"])
+        if a.count != 25:
+            p.count = a.count
+        return _print_recs(app, a, p)
+    weights = {}
+    for w in a.weight or []:
+        k, _, v = w.partition("=")
+        weights[k.strip()] = float(v)
     p = RecParams(mode=a.mode, count=a.count, seed=a.seed, seed_anime=a.like or [], mood_tags=a.mood or [],
                   decades=a.decade or [], obscurity=a.obscurity, formats=a.format or [],
                   year_min=a.year_min, year_max=a.year_max, min_score=a.min_score,
                   include_owned_unwatched=a.include_owned, profiles=a.profile or [], diversity=a.diversity,
-                  name=a.name)
+                  name=a.name, weights=weights, exclude_tags=a.exclude_tag or [], include_tags=a.include_tag or [])
+    if a.save_preset:
+        app.db.execute("INSERT INTO presets(kind, name, params) VALUES ('discovery', ?, ?) ON CONFLICT(kind, name) "
+                       "DO UPDATE SET params=excluded.params", (a.save_preset, p.model_dump_json()))
+        con.print(f"saved preset {a.save_preset!r}")
+    return _print_recs(app, a, p)
+
+
+def _print_recs(app: App, a, p) -> int:
     res = app.recommender().run(p)
     if a.json:
         print(json.dumps({"run_id": res.run_id, "note": res.note, "items": res.items}, ensure_ascii=False, indent=1))
@@ -371,6 +392,76 @@ def cmd_recommend(app: App, a) -> int:
         con.print(f"[yellow]{res.note}[/yellow]")
     con.print(f"[dim]run #{res.run_id}. Scores are heuristic match scores, not probabilities. "
               f"Review quickly in the TUI: animehound-tui[/dim]")
+    return 0
+
+
+def cmd_collections(app: App, a) -> int:
+    from ..library.collection import SmartCollections
+    sc = SmartCollections(app.db)
+    cols = sc.list()
+    if not a.name:
+        for c in cols:
+            con.print(f"{c['id']:>3}  {c['name']}{'' if c['builtin'] else '  (custom)'}")
+        return 0
+    c = next((c for c in cols if c["name"].lower() == a.name.lower() or str(c["id"]) == a.name), None)
+    if not c:
+        err.print("no such collection")
+        return 1
+    for r in sc.evaluate(c["id"]):
+        con.print(f"• {r.get('title')} ({r.get('year') or '?'})")
+    return 0
+
+
+def cmd_rules(app: App, a) -> int:
+    lib = app.library
+    if a.action == "add":
+        if not a.level or not a.pattern:
+            err.print("--level and --pattern required")
+            return 2
+        rid = lib.add_rule(a.level, a.pattern, a.rule_action)
+        app.scanner().reclassify()
+        con.print(f"rule {rid} added; releases reclassified")
+    elif a.action == "remove":
+        lib.delete_rule(a.id)
+        app.scanner().reclassify()
+        con.print("removed")
+    else:
+        t = Table("id", "level", "pattern", "action")
+        for r in lib.rules():
+            t.add_row(str(r["id"]), r["level"], r["pattern"], r["action"])
+        con.print(t)
+    return 0
+
+
+def cmd_tags(app: App, a) -> int:
+    lib = app.library
+    x = a.args
+    byname = {t["name"].lower(): t for t in lib.tags("personal")}
+
+    def tid(name):
+        t = byname.get(name.lower())
+        if not t:
+            raise ValueError(f"no personal tag {name!r}")
+        return t["id"]
+    if a.action == "starter":
+        lib.ensure_starter_tags()
+    elif a.action == "add":
+        for n in x:
+            lib.create_tag(n)
+    elif a.action == "rename":
+        lib.rename_tag(tid(x[0]), x[1])
+    elif a.action == "merge":
+        lib.merge_tags(tid(x[0]), tid(x[1]))
+    elif a.action == "delete":
+        lib.delete_tag(tid(x[0]))
+    elif a.action == "weight":
+        lib.set_tag_props(tid(x[0]), weight=float(x[1]))
+    elif a.action == "group":
+        lib.set_tag_props(tid(x[0]), group=x[1])
+    t = Table("tag", "group", "weight", "uses")
+    for r in lib.tags("personal"):
+        t.add_row(r["name"], r["group_name"] or "", f"{r['weight']:g}", str(r["uses"]))
+    con.print(t)
     return 0
 
 
@@ -631,8 +722,33 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--diversity", type=float, default=0.35)
     s.add_argument("--include-owned", action="store_true")
     s.add_argument("--name")
+    s.add_argument("--weight", action="append", help="override a signal weight, e.g. --weight community=1.5 "
+                                                     "(tag_affinity similar_liked community staff era format reception "
+                                                     "obscurity_fit semantic cluster negative)")
+    s.add_argument("--include-tag", action="append")
+    s.add_argument("--exclude-tag", action="append")
+    s.add_argument("--save-preset")
+    s.add_argument("--preset")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_recommend)
+
+    s = sub.add_parser("collections", help="smart collections")
+    s.add_argument("name", nargs="?")
+    s.set_defaults(fn=cmd_collections)
+
+    s = sub.add_parser("rules", help="permanent classification rules")
+    s.add_argument("action", choices=["list", "add", "remove"], nargs="?", default="list")
+    s.add_argument("--level", choices=["file", "directory", "title", "franchise", "glob", "regex", "category"])
+    s.add_argument("--pattern")
+    s.add_argument("--rule-action", default="exclude", choices=["exclude", "force_anime", "force_non_anime"])
+    s.add_argument("--id", type=int)
+    s.set_defaults(fn=cmd_rules)
+
+    s = sub.add_parser("tags", help="personal tag management")
+    s.add_argument("action", choices=["list", "add", "rename", "merge", "delete", "weight", "group", "starter"],
+                   nargs="?", default="list")
+    s.add_argument("args", nargs="*")
+    s.set_defaults(fn=cmd_tags)
 
     s = sub.add_parser("profiles", help="taste profiles / clusters")
     s.add_argument("--refresh", action="store_true")
