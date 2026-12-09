@@ -235,6 +235,10 @@ class Organizer:
                 new = episode_filename(vals, f["ext"] or "mkv", opts.naming_convention)
                 if new and fp and (fp.episode is not None or values.get("format") == "Movies"):
                     rel_parts[-1] = sanitize_component(new, windows_safe=windows_safe)
+                    if opts.naming_convention in ("jellyfin", "plex", "kodi") and fp.episode is not None \
+                            and values.get("format") != "Movies":
+                        season = int(fp.season or values.get("season") or 1)
+                        rel_parts.insert(-1, f"Season {season:02d}")
             try:
                 dest = safe_join(dest_root, *comps, *rel_parts)
             except UnsafeOperation as e:

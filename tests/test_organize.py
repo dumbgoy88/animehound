@@ -206,3 +206,11 @@ def test_mixed_torrent_only_anime_files(db, settings, tmp_path):
     for it in org.items(pid):
         assert it["source_path"].rsplit(".", 1)[-1].lower() in {"mkv", "mp4", "avi", "ass", "srt", "ssa",
                                                                  "mka", "ttf", "otf"}
+
+
+def test_jellyfin_renaming(db, settings, scanned):
+    src, dest, _ = scanned
+    org = Organizer(db, settings)
+    pid = org.create_plan(PlanOptions(destination=str(dest), rename_files=True, naming_convention="jellyfin"))
+    dests = [i["dest_path"] for i in org.items(pid) if "Banana Fish" in i["dest_path"]]
+    assert any(d.endswith("Banana Fish (2018)/Season 01/Banana Fish S01E07.mkv") for d in dests), dests[:3]
