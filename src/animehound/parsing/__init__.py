@@ -16,6 +16,7 @@ Parsing never touches the filesystem.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -248,6 +249,16 @@ def parse_name(name: str, *, is_dir: bool = False) -> ParsedRelease:
 
 
 def parse_path(rel_path: str | PurePosixPath, *, is_dir: bool = False) -> ParsedRelease:
+    """Cached wrapper: returns a fresh copy (callers may mutate it)."""
+    return _parse_path_cached(str(rel_path), is_dir).model_copy(deep=True)
+
+
+@lru_cache(maxsize=65536)
+def _parse_path_cached(rel_path: str, is_dir: bool) -> ParsedRelease:
+    return _parse_path(rel_path, is_dir=is_dir)
+
+
+def _parse_path(rel_path: str | PurePosixPath, *, is_dir: bool = False) -> ParsedRelease:
     """Parse a path relative to a library root, using directory context.
 
     The deepest component is parsed first; missing title/season/year fall

@@ -32,7 +32,7 @@ STARTER_TAGS = {
 
 # Library entry = one logical anime (all local releases collapse onto it).
 ENTRY_SQL = """
-WITH owned AS (
+WITH owned AS MATERIALIZED (
   SELECT coalesce(r.user_anime_id, r.auto_anime_id) AS anime_id,
          count(*) AS n_releases, sum(r.video_count) AS n_videos, sum(r.total_size) AS bytes,
          max(r.last_seen) AS last_seen, min(r.first_seen) AS added,
@@ -42,16 +42,16 @@ WITH owned AS (
   WHERE coalesce(r.user_class, r.auto_class) IN ('anime','probable')
     AND coalesce(r.user_anime_id, r.auto_anime_id) IS NOT NULL AND r.status != 'missing'
   GROUP BY 1
-)
+),
+ids AS MATERIALIZED (SELECT anime_id FROM owned UNION SELECT anime_id FROM user_anime)
 SELECT a.id, a.title, a.title_english, a.title_japanese, a.format, a.year, a.episodes, a.score,
        a.popularity_rank, a.franchise_id, a.thumbnail_url, a.picture_url, a.origin_country,
        o.n_releases, o.n_videos, o.bytes, o.added, o.n_present, o.n_unavailable, o.root_kinds,
        u.status, u.rating, u.favorite, u.not_interested, u.exclude_training, u.notes, u.episodes_watched,
        (o.anime_id IS NOT NULL) AS owned
-FROM anime a
+FROM ids JOIN anime a ON a.id = ids.anime_id
 LEFT JOIN owned o ON o.anime_id = a.id
 LEFT JOIN user_anime u ON u.anime_id = a.id
-WHERE o.anime_id IS NOT NULL OR u.anime_id IS NOT NULL
 """
 
 

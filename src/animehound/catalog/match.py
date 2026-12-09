@@ -9,7 +9,7 @@ from rapidfuzz import fuzz
 
 from ..db import Database
 from ..parsing import ParsedRelease
-from .normalize import loose_title, norm_title
+from .normalize import _STOP, loose_title, norm_title
 
 
 @dataclass
@@ -28,6 +28,9 @@ _NUM = re.compile(r"\b(\d{1,2})\b")
 
 def _fts_query(norm: str, mode: str) -> str | None:
     toks = [t for t in norm.split() if t]
+    content = [t for t in toks if t not in _STOP and t not in ("of", "season", "movie", "the")]
+    if content:
+        toks = content  # stopwords make FTS ranking slow and add no recall
     if not toks:
         return None
     quoted = ['"' + t.replace('"', '') + '"' for t in toks]
@@ -42,11 +45,13 @@ class TitleMatcher:
         self._titles_cache: dict[int, list[tuple[str, str]]] = {}
         self._meta_cache: dict[int, dict] = {}
 
-    def _titles(self, aid: int) -> list[tuple[str, str]]:
+    def _titles(self, aid: int) -> list[tuple[str, str, str]]:
         t = self._titles_cache.get(aid)
         if t is None:
-            t = [(r["title"], r["norm"]) for r in self.db.query(
-                "SELECT title, norm FROM anime_titles WHERE anime_id=?", (aid,))]
+            t = [(r["title"], r["norm"], "".join(w for w in r["norm"].split() if w not in _STOP))
+                 for r in self.db.query("SELECT title, norm FROM anime_titles WHERE anime_id=?", (aid,))]
+            if len(self._titles_cache) > 50000:
+                self._titles_cache.clear()
             self._titles_cache[aid] = t
         return t
 
@@ -63,6 +68,8 @@ class TitleMatcher:
             "SELECT anime_id FROM anime_titles WHERE norm=?", (norm,))}
         if len(ids) < 5:
             for mode in ("and", "or"):
+                if mode == "or" and (len(ids) >= 3 or len(norm.split()) < 2):
+                    break
                 q = _fts_query(norm, mode)
                 if not q:
                     break
@@ -95,10 +102,10 @@ class TitleMatcher:
             cand_penalty = 0.03 * ci  # later candidates are less trustworthy
             for aid in self._retrieve(n):
                 best, best_t = 0.0, ""
-                for title, tn in self._titles(aid):
+                for title, tn, tl in self._titles(aid):
                     if tn == n:
                         s = 1.0
-                    elif loose_title(title) == lo and lo:
+                    elif tl == lo and lo:
                         s = 0.97
                     else:
                         s = max(fuzz.ratio(n, tn), 0.95 * fuzz.token_sort_ratio(n, tn)) / 100
