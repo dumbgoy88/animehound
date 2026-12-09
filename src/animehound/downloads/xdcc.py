@@ -110,7 +110,14 @@ def search(query: str, engines: list[str] | None = None, http: httpx.Client | No
     finally:
         if http is None:
             client.close()
-    return packs, errors
+    # the same pack is often listed by several indexes: keep one (first engine wins)
+    seen, unique = set(), []
+    for p in packs:
+        key = (p.network.lower(), p.bot.lower(), p.pack)
+        if key not in seen:
+            seen.add(key)
+            unique.append(p)
+    return unique, errors
 
 
 # ---------------------------------------------------------------------------

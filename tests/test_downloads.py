@@ -161,5 +161,5 @@ def test_nibl_search_parsing():
         assert req.url.path == "/api/search/page" and req.url.params["query"] == "frieren"
         return httpx.Response(200, json=data)
     with httpx.Client(transport=httpx.MockTransport(handler)) as c:
-        packs, errors = xdcc.search("frieren", http=c)
+        packs, errors = xdcc.search("frieren", engines=["nibl"], http=c)
     assert not errors and packs[0].bot == "Gattsu" and packs[0].pack == 14670 and packs[0].network == "irc.rizon.net"
