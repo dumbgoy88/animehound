@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import re
-
 from ..catalog.normalize import GENRE_TAGS, norm_tag, norm_title
 from ..db import Database
 from ._catalog import (
-    clean_synopsis, local_id, numeric_id, set_fields, set_rating, set_recommendation, set_status,
+    add_english_title, clean_synopsis, local_id, normalize_search_title, numeric_id, set_fields,
+    set_rating, set_recommendation, set_status, set_tag,
 )
 from .base import ProviderError, ProviderHTTP
 
@@ -56,13 +55,6 @@ _STAFF_ROLES = {
     "character design": "character_design",
     "music": "composer",
 }
-_FILE_PATH = re.compile(
-    r"^(?:~|[a-z]:|file:)|[/\\]|"
-    r"\.(?:mkv|mp4|avi|mov|webm|m4v|ts|m2ts|wmv|mpg|mpeg|flv|ogm|torrent|ass|srt)$",
-    re.IGNORECASE,
-)
-
-
 def fetch_media_batch(http: ProviderHTTP, anilist_ids: list[int]) -> list[dict]:
     ids = sorted({numeric_id(value) for value in anilist_ids})
     result = []
@@ -74,10 +66,7 @@ def fetch_media_batch(http: ProviderHTTP, anilist_ids: list[int]) -> list[dict]:
 
 
 def search_title(http: ProviderHTTP, title: str) -> list[dict]:
-    title = title.strip()
-    if _FILE_PATH.search(title):
-        return []
-    normalized = norm_title(title)
+    normalized = normalize_search_title(title)
     if not normalized:
         return []
     return _query(http, _SEARCH_QUERY, {"s": normalized}, f"search:v1:{normalized}")
@@ -110,13 +99,7 @@ def apply_media(db: Database, media: dict, now: float) -> None:
             source_material=media.get("source"), popularity=popularity,
         )
         if english:
-            norm = norm_title(english)
-            inserted = db.execute(
-                "INSERT INTO anime_titles(anime_id,title,norm,kind) VALUES(?,?,?,'english') "
-                "ON CONFLICT(anime_id,title) DO NOTHING", (anime_id, english, norm),
-            )
-            if inserted.rowcount:
-                db.execute("INSERT INTO anime_titles_fts(norm,anime_id) VALUES(?,?)", (norm, anime_id))
+            add_english_title(db, anime_id, english)
 
         set_rating(
             db, anime_id, "anilist", now, score=media.get("averageScore") or media.get("meanScore"),
@@ -143,18 +126,8 @@ def _apply_tags(db: Database, anime_id: int, media: dict) -> None:
 
     db.execute("DELETE FROM anime_tags WHERE anime_id=? AND source='anilist'", (anime_id,))
     for norm, (name, genre, score) in tags.items():
-        if not norm:
-            continue
-        tag_id = db.scalar(
-            "INSERT INTO tags(name,norm,origin,is_genre) VALUES(?,?,'provider',?) "
-            "ON CONFLICT(norm,origin) DO UPDATE SET is_genre=max(tags.is_genre,excluded.is_genre) "
-            "RETURNING id",
-            (name, norm, genre),
-        )
-        db.execute(
-            "INSERT INTO anime_tags(anime_id,tag_id,source,score) VALUES(?,?,'anilist',?)",
-            (anime_id, tag_id, score),
-        )
+        if norm:
+            set_tag(db, anime_id, "anilist", name, norm, genre, score)
 
 
 def _staff_role(raw_role: str) -> str | None:

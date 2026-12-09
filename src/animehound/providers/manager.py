@@ -8,21 +8,26 @@ import time
 from collections.abc import Callable, Iterable
 
 from ..catalog.importer import recompute_derived
-from ..config import Settings
+from ..config import Settings, load_secrets
 from ..db import Database, jdump
-from . import anilist, jikan, kitsu
+from . import anilist, jikan, kitsu, mal, tmdb
 from ._catalog import numeric_id, set_status
 from .base import DAY, ProviderError, ProviderHTTP
 
 _LOG = logging.getLogger(__name__)
-_ID_PROVIDER = {"anilist": "anilist", "jikan": "mal", "kitsu": "kitsu"}
+_ID_PROVIDER = {"anilist": "anilist", "jikan": "mal", "kitsu": "kitsu", "mal": "mal"}
 _PROVIDER_FAILURES = (ProviderError, ValueError, TypeError, KeyError, AttributeError, sqlite3.IntegrityError)
 
 
 class ProviderManager:
-    def __init__(self, db: Database, settings: Settings, http: ProviderHTTP | None = None):
+    def __init__(
+        self, db: Database, settings: Settings, http: ProviderHTTP | None = None, *,
+        secrets: dict | None = None,
+    ):
         self.db = db
         self.settings = settings
+        secrets = load_secrets() if secrets is None else secrets
+        self._credentials = secrets.get("providers", {})
         self._owns_http = http is None
         self.http = http if http is not None else ProviderHTTP(db)
         self._http_offline = self.http.offline
@@ -40,7 +45,7 @@ class ProviderManager:
     def enrich(
         self,
         anime_ids: Iterable[int],
-        providers: Iterable[str] = ("anilist", "jikan"),
+        providers: Iterable[str] | None = None,
         progress: Callable[[int, int, str], None] | None = None,
         cancel: Callable[[], bool] | None = None,
         *,
@@ -52,9 +57,12 @@ class ProviderManager:
         now = time.time()
         unique_ids = list(dict.fromkeys(anime_ids))
         ids = jdump(unique_ids)
+        mal_client_id = self._credentials.get("mal", {}).get("client_id")
+        if providers is None:
+            providers = ("anilist", "jikan", "mal") if mal_client_id else ("anilist", "jikan")
         enabled = [
             name for name in dict.fromkeys(providers)
-            if name in _ID_PROVIDER and settings.enabled.get(name, False)
+            if name in _ID_PROVIDER and settings.enabled.get(name, name == "mal")
         ]
         stats = {"ok": 0, "not_found": 0, "error": 0, "skipped": 0, "cancelled": False}
         total = len(enabled) * len(unique_ids)
@@ -63,7 +71,7 @@ class ProviderManager:
             jobs = self._jobs(ids, provider, now, force)
             pending = []
             for job in jobs:
-                if job["provider_id"] is None or job["fresh"]:
+                if job["provider_id"] is None or job["fresh"] or (provider == "mal" and not mal_client_id):
                     stats["skipped"] += 1
                     done += 1
                     if progress:
@@ -108,6 +116,12 @@ class ProviderManager:
 
     def health(self) -> list[dict]:
         return [dict(row) for row in self.db.query("SELECT * FROM provider_health ORDER BY provider")]
+
+    def tmdb_lookup(self, title: str, year: int | None = None) -> dict | None:
+        self._configure_http()
+        if not self.settings.providers.enabled.get("tmdb", True):
+            return None
+        return tmdb.lookup_title(self.http, self._credentials.get("tmdb", {}), title, year)
 
     def _jobs(self, ids: str, provider: str, now: float, force: bool) -> list[sqlite3.Row]:
         return self.db.query(
@@ -170,6 +184,12 @@ class ProviderManager:
             recs = jikan.fetch_recommendations(self.http, remote_id) if full is not None else None
             jikan.apply_jikan(self.db, remote_id, full, recs, now)
             if full is None:
+                return "not_found"
+        elif provider == "mal":
+            client_id = self._credentials["mal"]["client_id"]
+            anime = mal.fetch_anime(self.http, client_id, remote_id)
+            mal.apply_mal(self.db, remote_id, anime, now)
+            if anime is None:
                 return "not_found"
         else:
             anime = kitsu.fetch_anime(self.http, remote_id)
