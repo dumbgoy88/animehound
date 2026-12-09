@@ -20,6 +20,7 @@ Safety rules enforced here (see FILE_SAFETY.md):
 from __future__ import annotations
 
 import ctypes
+import logging
 import ctypes.util
 import errno
 import fcntl
@@ -35,6 +36,7 @@ from typing import Callable
 
 from ..db import Database
 
+_log = logging.getLogger("animehound.fsops")
 FICLONE = 0x40049409
 RENAME_NOREPLACE = 1
 AT_FDCWD = -100
@@ -630,6 +632,8 @@ def rollback(db: Database, *, plan_id: int | None = None, batch: str | None = No
         params.extend(journal_ids)
     rows = db.query(f"SELECT * FROM op_journal WHERE {' AND '.join(where)} ORDER BY id DESC", params)
     res = RollbackResult(messages=[])
+    if not dry_run:
+        _log.info("rollback started (plan=%s batch=%s): %d committed operations", plan_id, batch, len(rows))
     j = Journal(db)
     for r in rows:
         try:
@@ -637,11 +641,15 @@ def rollback(db: Database, *, plan_id: int | None = None, batch: str | None = No
             res.rolled_back += 1
             res.messages.append(msg)
             if not dry_run:
+                _log.info("rollback: %s", msg)
+            if not dry_run:
                 db.execute("UPDATE op_journal SET state='rolled_back', finished_at=? WHERE id=?",
                            (time.time(), r["id"]))
         except UnsafeOperation as e:
             res.failed += 1
             res.messages.append(f"UNSAFE, skipped op {r['id']} ({r['op']} {r['dest']}): {e}")
+            if not dry_run:
+                _log.warning("rollback refused for op %s (%s %s): %s", r["id"], r["op"], r["dest"], e)
             if not dry_run:
                 db.execute("UPDATE op_journal SET state='rollback_failed', error=? WHERE id=?",
                            (str(e), r["id"]))

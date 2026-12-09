@@ -13,6 +13,8 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Callable, Literal
 
+import logging
+
 from pydantic import BaseModel, Field
 
 from ..config import Settings
@@ -25,6 +27,7 @@ from .templates import (FORMAT_DIRS, PRESETS, episode_filename, render_template,
                         validate_template)
 
 Strategy = Literal["auto", "hardlink", "reflink", "copy", "symlink", "move", "catalog", "relocate"]
+_log = logging.getLogger("animehound.organize")
 SAFE_OPS = {"hardlink", "reflink", "symlink", "catalog"}
 FONT_EXT = {"ttf", "otf", "ttc"}
 AUDIO_TRACK_EXT = {"mka", "ac3", "dts", "eac3"}
@@ -181,6 +184,10 @@ class Organizer:
             self.db.execute("UPDATE plan_items SET conflict=coalesce(conflict,'insufficient space') "
                             "WHERE plan_id=? AND extra_bytes>0", (plan_id,))
         summary.releases = len(releases)
+        _log.info("plan #%d (dry run) -> %s [%s, %s]: %d files in %d releases, ops %s, extra %d bytes, "
+                 "conflicts %d, blocked %d", plan_id, dest_root, template or "preserve", opts.strategy,
+                 summary.files, summary.releases, summary.by_op, summary.extra_bytes, summary.conflicts,
+                 summary.blocked)
         self.db.execute("UPDATE plans SET summary=? WHERE id=?", (jdump(summary.__dict__), plan_id))
         return plan_id
 
@@ -382,6 +389,7 @@ class Organizer:
         items = self.db.query("SELECT * FROM plan_items WHERE plan_id=? AND status='approved' ORDER BY id",
                               (plan_id,))
         self.db.execute("UPDATE plans SET status='applying' WHERE id=?", (plan_id,))
+        _log.info("applying plan #%d: %d approved operations", plan_id, len(items))
         ex = Executor(self.db, dest_root=plan["destination"], verify_hash=opts.verify_hash, cancel=cancel)
         done = failed = 0
         organized_dirs: dict[str, int] = {}
@@ -406,6 +414,7 @@ class Organizer:
                                   expect_inode=f["inode"] if f else None,
                                   plan_id=plan_id, plan_item_id=it["id"]))
                 self.db.execute("UPDATE plan_items SET status='done', error=NULL WHERE id=?", (it["id"],))
+                _log.info("%s %s -> %s", it["operation"], it["source_path"], it["dest_path"])
                 done += 1
                 if it["anime_id"] and it["operation"] != "catalog":
                     top = self._library_release_dir(plan["destination"], it["dest_path"], plan["template"])
@@ -414,6 +423,8 @@ class Organizer:
                 failed += 1
                 self.db.execute("UPDATE plan_items SET status='failed', error=? WHERE id=?",
                                 (f"{type(e).__name__}: {e}"[:2000], it["id"]))
+                _log.error("FAILED %s %s: %s", it["operation"],
+                                                               it["source_path"], e)
                 if log:
                     log(f"FAILED {it['source_path']}: {e}")
         status = "applied" if failed == 0 and done == len(items) else ("partial" if done else "failed")

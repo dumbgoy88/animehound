@@ -96,7 +96,13 @@ def run_setup(app, con: Console) -> int:
     if dest:
         sc.add_root(dest, "library")
     if roots:
-        _, st = sc.scan()
+        from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
+        con.print(f"Scanning (read-only). Watch details live in another terminal: [bold]animehound logs -f[/bold]")
+        with Progress(TextColumn("{task.description}"), BarColumn(), TextColumn("{task.completed}/{task.total}"),
+                      TimeElapsedColumn(), console=con) as prog:
+            task = prog.add_task("Scanning", total=None)
+            _, st = sc.scan(progress=lambda i, n, name: prog.update(task, completed=i, total=n,
+                                                                     description=f"Scanning {name[:40]}"))
         con.print(f"Scan: {st.releases_seen} releases; {st.by_class}")
     # 9-11. review + preview
     n = app.db.scalar("SELECT count(*) FROM releases WHERE review_state='needs_review'")

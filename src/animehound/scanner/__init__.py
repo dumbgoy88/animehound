@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterator
 
+import logging
+
 from ..catalog.match import TitleMatcher
 from ..classify import ReleaseFacts, Rule, apply_rules, classify
 from ..config import Settings
@@ -36,6 +38,7 @@ SKIP_NAMES = {"lost+found", ".Trash", ".Trash-1000", "$RECYCLE.BIN", "System Vol
 CONTAINER_NAMES = {"anime", "tv", "movies", "series", "shows", "downloads", "completed", "complete",
                    "torrents", "incoming", "seeding", "media", "videos", "video"}
 MAX_DEPTH = 12
+log = logging.getLogger("animehound.scanner")
 
 
 class ScanCancelled(Exception):
@@ -316,6 +319,8 @@ class Scanner:
         all_roots = self.roots()
         library_paths = [r["path"] for r in all_roots if r["kind"] == "library"]
         status = "completed"
+        log.info("scan #%d started: %d root(s)%s", scan_id, len(roots), " (forced re-classification)" if force else "")
+        t0 = time.time()
         try:
             for root in roots:
                 if root["id"] in done_roots:
@@ -331,6 +336,10 @@ class Scanner:
             stats.errors.append(repr(e))
             raise
         finally:
+            log.info("scan #%d %s in %.1fs: %d releases (%d new, %d changed, %d unchanged, %d gone), %d files; %s",
+                     scan_id, status, time.time() - t0, stats.releases_seen, stats.releases_new,
+                     stats.releases_changed, stats.releases_unchanged, stats.releases_missing, stats.files_seen,
+                     ", ".join(f"{k}={v}" for k, v in sorted(stats.by_class.items())))
             self.db.execute("UPDATE scans SET finished_at=?, status=?, stats=? WHERE id=?",
                             (time.time(), status, jdump(stats.__dict__), scan_id))
         return scan_id, stats
@@ -341,6 +350,7 @@ class Scanner:
         ok, why = root_available(path, root["device_id"])
         if not ok:
             stats.roots_unavailable.append(f"{path}: {why}")
+            log.warning("root unavailable, entries kept and marked unavailable: %s (%s)", path, why)
             self.db.execute("UPDATE releases SET status='unavailable' WHERE root_id=? AND status='present'",
                             (root["id"],))
             self.db.execute("UPDATE files SET status='unavailable' WHERE root_id=? AND status='present'",
@@ -363,6 +373,7 @@ class Scanner:
         seen_paths: set[str] = set()
         top = list(walker.top_level())
         total = len(top)
+        log.info("scanning root %s [%s]: %d top-level entries", path, root["kind"], total)
         i = 0
         for entry in top:
             if cancel is not None and cancel.is_set():
@@ -374,11 +385,14 @@ class Scanner:
             if progress:
                 progress(i, total, entry.name)
         stats.errors.extend(walker.errors[:200])
+        for e in walker.errors[:50]:
+            log.warning("skipped: %s", e)
         # Mark releases no longer present (root is available, so absence is real).
         gone = [r["id"] for r in self.db.query(
             "SELECT id, path FROM releases WHERE root_id=? AND status!='missing'", (root["id"],))
             if r["path"] not in seen_paths]
         if gone:
+            log.info("%d release(s) no longer present under %s (marked missing, nothing deleted)", len(gone), path)
             stats.releases_missing += len(gone)
             with self.db.tx():
                 self.db.executemany("UPDATE releases SET status='missing' WHERE id=?", [(g,) for g in gone])
@@ -403,6 +417,11 @@ class Scanner:
             return
         facts = release_facts(rel, root["path"])
         verdict = self.classify_facts(facts, rules, root)
+        match = next((c for c in verdict.candidates if c["anime_id"] == verdict.anime_id), None)
+        log.info("%-9s %.2f %s%s  <- %s", verdict.cls, verdict.confidence,
+                 f"'{match['title']}' ({match.get('year') or '?'})" if match else f"[{verdict.category}]",
+                 "" if existing is None else " (re-checked)", rel.name)
+        log.debug("  reasons: %s", "; ".join(verdict.reasons))
         with self.db.tx():
             if existing:
                 rid = existing["id"]

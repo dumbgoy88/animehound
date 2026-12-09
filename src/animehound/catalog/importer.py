@@ -13,6 +13,7 @@ references them) by matching on any shared provider identifier.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 import time
@@ -110,6 +111,9 @@ def _japanese_title(synonyms: Iterable[str]) -> str | None:
         if re.search(r"[一-鿿]", s) and not re.search(r"[가-힯]", s):
             return s
     return None
+
+
+log = logging.getLogger("animehound.catalog")
 
 
 def import_offline_db(db: Database, source: Path | dict,
@@ -225,6 +229,7 @@ def import_offline_db(db: Database, source: Path | dict,
         db.kv_set("catalog.offline_db.license", (data.get("license") or {}).get("name"))
     if progress:
         progress(len(entries), len(entries))
+    log.info("offline catalog imported (%s): %s", data.get("lastUpdate"), stats)
     return stats
 
 

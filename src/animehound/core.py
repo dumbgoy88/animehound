@@ -18,8 +18,8 @@ def setup_logging(paths: AppPaths, verbose: bool = False) -> None:
     if root.handlers:
         return
     h = logging.handlers.RotatingFileHandler(paths.log_dir / "animehound.log", maxBytes=5_000_000, backupCount=3)
-    h.setFormatter(logging.Formatter(
-        '{"t":"%(asctime)s","lvl":"%(levelname)s","mod":"%(name)s","pid":%(process)d,"msg":%(message)r}'))
+    h.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s [%(process)d] %(message)s",
+                                     "%Y-%m-%d %H:%M:%S"))
     root.addHandler(h)
     root.setLevel(logging.DEBUG if verbose else logging.INFO)
 

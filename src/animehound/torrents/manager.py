@@ -12,6 +12,7 @@ Ownership semantics used by the organizer:
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from dataclasses import dataclass, field
@@ -95,6 +96,7 @@ class TorrentManager:
             except Exception as e:  # never let a client failure break scanning
                 self.last_sync_ok[cfg.name] = False
                 report[cfg.name] = f"error: {e}"
+        logging.getLogger("animehound.torrents").info("torrent client sync: %s", report)
         self.db.kv_set("torrents.last_sync", {"at": time.time(), "ok": self.last_sync_ok})
         self.link_releases()
         return report

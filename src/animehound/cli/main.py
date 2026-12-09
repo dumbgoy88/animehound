@@ -593,6 +593,57 @@ def cmd_setup(app: App, a) -> int:
     return run_setup(app, con)
 
 
+def cmd_logs(app: App, a) -> int:
+    """Show (and optionally follow) the activity log."""
+    path = app.paths.log_dir / "animehound.log"
+    if a.path:
+        print(path)
+        return 0
+    levels = ["DEBUG", "INFO", "WARNING", "ERROR"]
+    min_lvl = levels.index(a.level.upper())
+
+    def show(line: str) -> None:
+        parts = line.split(None, 3)
+        lvl = parts[2] if len(parts) > 2 else "INFO"
+        if lvl in levels and levels.index(lvl) < min_lvl:
+            return
+        if a.grep and a.grep.lower() not in line.lower():
+            return
+        style = {"WARNING": "yellow", "ERROR": "red"}.get(lvl)
+        con.print(line.rstrip("\n"), style=style, markup=False, highlight=False)
+
+    if not path.exists():
+        con.print(f"no log yet at {path}")
+        if not a.follow:
+            return 0
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    with path.open(encoding="utf-8", errors="replace") as fh:
+        lines = fh.readlines()
+        for line in lines[-a.lines:]:
+            show(line)
+        if not a.follow:
+            return 0
+        con.print(f"[dim]-- following {path} (Ctrl+C to stop) --[/dim]")
+        ino = os.fstat(fh.fileno()).st_ino
+        try:
+            while True:
+                line = fh.readline()
+                if line:
+                    show(line)
+                    continue
+                time.sleep(0.3)
+                try:  # log rotation: reopen the new file
+                    if os.stat(path).st_ino != ino:
+                        fh.close()
+                        fh = path.open(encoding="utf-8", errors="replace")
+                        ino = os.fstat(fh.fileno()).st_ino
+                except FileNotFoundError:
+                    pass
+        except KeyboardInterrupt:
+            return 0
+
+
 def cmd_embed(app: App, a) -> int:
     from ..ai import build_embeddings
     if not app.settings.ai.enabled:
@@ -821,6 +872,14 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("play", help="play the next unwatched episode")
     s.add_argument("anime", type=int)
     s.set_defaults(fn=cmd_play)
+
+    s = sub.add_parser("logs", help="show / follow the activity log")
+    s.add_argument("-f", "--follow", action="store_true", help="keep printing new lines (like tail -f)")
+    s.add_argument("-n", "--lines", type=int, default=50)
+    s.add_argument("--level", default="info", choices=["debug", "info", "warning", "error"])
+    s.add_argument("--grep", help="only lines containing this text")
+    s.add_argument("--path", action="store_true", help="just print the log file path")
+    s.set_defaults(fn=cmd_logs)
 
     s = sub.add_parser("embed", help="build text embeddings for semantic similarity (optional local AI)")
     s.set_defaults(fn=cmd_embed)

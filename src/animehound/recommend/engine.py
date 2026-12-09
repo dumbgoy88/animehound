@@ -9,6 +9,7 @@ probabilities.
 
 from __future__ import annotations
 
+import logging
 import math
 import time
 from dataclasses import dataclass, field
@@ -316,6 +317,9 @@ class Recommender:
             if model.n_positive < 3 and p.mode in ("general", "hidden_gems", "retro", "deep_cuts"):
                 note += " Rate or favourite a few more anime to widen the taste profile."
         run_id = self._save(p, seed, items, note) if save else 0
+        logging.getLogger("animehound.recommend").info(
+            "recommendation run #%s mode=%s: %d/%d items (seed %s)%s", run_id, p.mode, len(items), p.count, seed,
+            f"; {note}" if note else "")
         return RecResult(run_id, items, note, excluded)
 
     # -------------------------------------------------------------- signals
