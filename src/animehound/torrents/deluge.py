@@ -126,6 +126,17 @@ class DelugeClient(TorrentClient):
         self._connect()
         self._rpc("core.resume_torrent", [info_hash.lower()])
 
+    def add_torrent(self, url: str, save_path: str | None = None, category: str | None = None,
+                    paused: bool = False) -> None:
+        self._connect()
+        opts: dict[str, Any] = {"add_paused": paused}
+        if save_path:
+            opts["download_location"] = save_path
+        if url.startswith("magnet:"):
+            self._rpc("core.add_torrent_magnet", url, opts)
+        else:
+            self._rpc("core.add_torrent_url", url, opts)
+
     def add_label(self, info_hash: str, label: str) -> None:
         self._connect()
         label = label.lower()

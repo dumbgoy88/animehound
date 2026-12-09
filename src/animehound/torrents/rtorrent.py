@@ -90,5 +90,12 @@ class RTorrentClient(TorrentClient):
     def resume(self, info_hash: str) -> None:
         self._rpc("d.start", info_hash.upper())
 
+    def add_torrent(self, url: str, save_path: str | None = None, category: str | None = None,
+                    paused: bool = False) -> None:
+        cmds = [f'd.directory.set="{save_path}"'] if save_path and '"' not in save_path else []
+        if category and '"' not in category:
+            cmds.append(f'd.custom1.set="{category}"')
+        self._rpc("load.normal" if paused else "load.start", "", url, *cmds)
+
     def add_label(self, info_hash: str, label: str) -> None:
         self._rpc("d.custom1.set", info_hash.upper(), label)

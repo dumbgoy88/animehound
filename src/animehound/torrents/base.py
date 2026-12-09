@@ -99,5 +99,11 @@ class TorrentClient(ABC):
     def add_label(self, info_hash: str, label: str) -> None:
         """Assign a category/label/tag named ``label`` (client-appropriate mechanism)."""
 
+    def add_torrent(self, url: str, save_path: str | None = None, category: str | None = None,
+                    paused: bool = False) -> None:
+        """Add a torrent by magnet link or .torrent URL (the client fetches it).
+        Only called when the user explicitly picks a download."""
+        raise TorrentClientError(f"{self.kind}: adding torrents is not supported")
+
     def close(self) -> None:
         self.http.close()

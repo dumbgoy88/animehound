@@ -144,6 +144,18 @@ class ProviderSettings(BaseModel):
     cache_days: int = 30
 
 
+class DownloadSettings(BaseModel):
+    """Only used when the user explicitly picks something to download."""
+    torrent_client: str | None = None        # name of the configured client (default: first)
+    save_path: str | None = None             # local path; default: first torrent/incoming root
+    category: str | None = "anime"           # client category/label ("" = none)
+    start_paused: bool = False
+    nyaa_category: str = "1_2"               # 1_2 = Anime - English-translated, 1_0 = all anime
+    nyaa_filter: int = 0                     # 0 all, 1 no remakes, 2 trusted only
+    xdcc_dir: str | None = None              # where XDCC files are written; default: save_path
+    irc_nick: str | None = None              # default: random "ah" + hex
+
+
 class PlayerSettings(BaseModel):
     command: list[str] = Field(default_factory=lambda: ["mpv", "--"])
 
@@ -165,6 +177,7 @@ class Settings(BaseModel):
     torrent_clients: list[TorrentClientConfig] = Field(default_factory=list)
     providers: ProviderSettings = Field(default_factory=ProviderSettings)
     player: PlayerSettings = Field(default_factory=PlayerSettings)
+    downloads: DownloadSettings = Field(default_factory=DownloadSettings)
     ai: AISettings = Field(default_factory=AISettings)
     external_links: dict[str, str] = Field(default_factory=lambda: {
         "MyAnimeList search": "https://myanimelist.net/anime.php?q={title_q}",

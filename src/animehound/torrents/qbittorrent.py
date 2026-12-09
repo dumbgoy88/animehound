@@ -130,5 +130,18 @@ class QBittorrentClient(TorrentClient):
     def resume(self, info_hash: str) -> None:
         self._action("start", info_hash, fallback="resume")
 
+    def add_torrent(self, url: str, save_path: str | None = None, category: str | None = None,
+                    paused: bool = False) -> None:
+        data = {"urls": url}
+        if save_path:
+            data["savepath"] = save_path
+        if category:
+            data["category"] = category
+        if paused:
+            data["paused"] = data["stopped"] = "true"
+        r = self._request("POST", "torrents/add", data=data)
+        if r.text.strip().lower().startswith("fails"):
+            raise TorrentClientError("qBittorrent rejected the torrent (already added or invalid)")
+
     def add_label(self, info_hash: str, label: str) -> None:
         self._action("addTags", info_hash, tags=label)

@@ -103,6 +103,15 @@ class TransmissionClient(TorrentClient):
     def resume(self, info_hash: str) -> None:
         self._rpc("torrent-start", ids=[info_hash.lower()])
 
+    def add_torrent(self, url: str, save_path: str | None = None, category: str | None = None,
+                    paused: bool = False) -> None:
+        args: dict[str, Any] = {"filename": url, "paused": paused}
+        if save_path:
+            args["download-dir"] = save_path
+        if category:
+            args["labels"] = [category]
+        self._rpc("torrent-add", **args)
+
     def add_label(self, info_hash: str, label: str) -> None:
         info_hash = info_hash.lower()
         rows = self._rpc("torrent-get", ids=[info_hash], fields=["labels"])["torrents"]
