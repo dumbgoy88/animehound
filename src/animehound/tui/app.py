@@ -283,6 +283,24 @@ class ListPane(Vertical):
     def after_bulk(self) -> None:
         self.action_clear_sel()
 
+    def remember_cursor(self) -> tuple[str | None, int]:
+        return self.cursor_key(), self.table.cursor_row
+
+    def restore_cursor(self, saved: tuple[str | None, int]) -> None:
+        """Back to the same row if it still exists, otherwise stay at the same position
+        (i.e. the next item after one that left the list) instead of jumping to the top."""
+        key, row = saved
+        t = self.table
+        if not t.row_count:
+            return
+        try:
+            if key is not None:
+                t.move_cursor(row=t.get_row_index(key), animate=False)
+                return
+        except Exception:
+            pass
+        t.move_cursor(row=min(max(row, 0), t.row_count - 1), animate=False)
+
 
 # ---------------------------------------------------------------- covers
 
@@ -563,12 +581,14 @@ class ReviewPane(ListPane):
                                 classes=None if self.show_all else ["probable", "uncertain"])
         self.rows = {str(r["id"]): r for r in rows}
         t = self.table
+        saved = self.remember_cursor()
         t.clear()
         colors = {"anime": MINT, "probable": PEACH, "uncertain": "yellow", "non_anime": "#888888", "ignored": "#666666"}
         for r in rows:
             t.add_row(r["name"][:70], Text(r["eff_class"], style=colors.get(r["eff_class"], "")),
                       f"{r['auto_confidence']:.2f}", (r["anime_title"] or "-")[:40], str(r["anime_year"] or ""),
                       key=str(r["id"]))
+        self.restore_cursor(saved)
         self.app.sub_title = f"{len(rows)} releases {'(all)' if self.show_all else 'to review'}"
 
     def action_toggle_all(self) -> None:
@@ -696,6 +716,7 @@ class OrganizePane(ListPane):
             f" · extra storage [b]{human(s.get('extra_bytes'))}[/b] · conflicts {s.get('conflicts')} · seeding affected "
             f"{s.get('seeding_affected')} · status {st} {warn}")
         t = self.table
+        saved = self.remember_cursor()
         t.clear()
         colors = {"approved": MINT, "done": MINT, "blocked": "red", "failed": "red", "rejected": "#777777",
                   "skipped": "#777777"}
@@ -709,6 +730,8 @@ class OrganizePane(ListPane):
             for part in rel.split("/")[:-1]:
                 node = node.setdefault(part + "/", {})
             node.setdefault(os.path.basename(rel), None)
+
+        self.restore_cursor(saved)
 
         def render(node, depth=0, out=None, limit=400):
             out = out if out is not None else []
