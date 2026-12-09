@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import random
 import time
@@ -13,7 +14,7 @@ from ..db import Database, jdump, jload
 
 DAY = 86_400
 USER_AGENT = "AnimeHound/0.1 (personal library manager)"
-_PROVIDER_RATES = {"anilist": 0.5, "jikan": 0.9, "kitsu": 1.0}
+_PROVIDER_RATES = {"anilist": 0.5, "jikan": 0.9, "kitsu": 1.0, "mal": 1.0, "tmdb": 4.0}
 
 PROVIDER_DISCLOSURE: dict[str, str] = {
     "anilist": (
@@ -22,7 +23,24 @@ PROVIDER_DISCLOSURE: dict[str, str] = {
     ),
     "jikan": "Receives MyAnimeList anime IDs in requests for anime details and recommendations.",
     "kitsu": "Receives Kitsu anime IDs in requests for anime details.",
+    "mal": "Receives numeric MyAnimeList anime IDs for metadata lookups.",
+    "tmdb": "Receives a normalized title and optional year for movie and TV lookups.",
 }
+
+
+def _redact_tmdb_key(record: logging.LogRecord) -> bool:
+    # HTTPX logs the request URL at INFO, including query-string authentication.
+    if isinstance(record.args, tuple):
+        record.args = tuple(
+            arg.copy_remove_param("api_key")
+            if isinstance(arg, httpx.URL) and arg.host == "api.themoviedb.org" and "api_key" in arg.params
+            else arg
+            for arg in record.args
+        )
+    return True
+
+
+logging.getLogger("httpx").addFilter(_redact_tmdb_key)
 
 
 class ProviderError(RuntimeError):
@@ -67,7 +85,7 @@ class ProviderHTTP:
             self._client.close()
 
     def request(
-        self, provider: str, method: str, url: str, *, params=None, json=None,
+        self, provider: str, method: str, url: str, *, params=None, json=None, headers=None,
         cache_key: str | None = None, ttl_s: float = 30 * DAY,
     ) -> dict | None:
         if cache_key is not None:
@@ -90,7 +108,8 @@ class ProviderHTTP:
             retry_after = 0.0
             try:
                 response = self._client.request(
-                    method, url, params=params, json=json, headers={"User-Agent": USER_AGENT},
+                    method, url, params=params, json=json,
+                    headers={"User-Agent": USER_AGENT, **(headers or {})},
                     follow_redirects=False,
                 )
             except httpx.RequestError as exc:

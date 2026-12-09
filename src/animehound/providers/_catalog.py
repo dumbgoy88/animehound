@@ -1,8 +1,22 @@
-"""Catalog writes shared by public metadata adapters."""
+"""Catalog and title helpers shared by metadata adapters."""
 
+import re
+import unicodedata
 from html.parser import HTMLParser
 
+from ..catalog.normalize import norm_title
 from ..db import Database
+
+_FILE_PATH = re.compile(
+    r"^(?:~|[a-z]:|file:)|[/\\]|"
+    r"\.(?:mkv|mp4|avi|mov|webm|m4v|ts|m2ts|wmv|mpg|mpeg|flv|ogm|torrent|ass|srt)$",
+    re.IGNORECASE,
+)
+
+
+def normalize_search_title(title: str) -> str:
+    path_check = unicodedata.normalize("NFKC", title).strip()
+    return "" if _FILE_PATH.search(path_check) else norm_title(title)
 
 
 class _SynopsisParser(HTMLParser):
@@ -64,6 +78,32 @@ def set_rating(
         "scale_max=excluded.scale_max, votes=excluded.votes, popularity=excluded.popularity, "
         "fetched_at=excluded.fetched_at",
         (anime_id, provider, score, scale, votes, popularity, now),
+    )
+
+
+def add_english_title(db: Database, anime_id: int, title: str) -> None:
+    norm = norm_title(title)
+    inserted = db.execute(
+        "INSERT INTO anime_titles(anime_id,title,norm,kind) VALUES(?,?,?,'english') "
+        "ON CONFLICT(anime_id,title) DO NOTHING", (anime_id, title, norm),
+    )
+    if inserted.rowcount:
+        db.execute("INSERT INTO anime_titles_fts(norm,anime_id) VALUES(?,?)", (norm, anime_id))
+
+
+def set_tag(
+    db: Database, anime_id: int, source: str, name: str, norm: str, is_genre: bool, score: float,
+) -> None:
+    tag_id = db.scalar(
+        "INSERT INTO tags(name,norm,origin,is_genre) VALUES(?,?,'provider',?) "
+        "ON CONFLICT(norm,origin) DO UPDATE SET is_genre=max(tags.is_genre,excluded.is_genre) "
+        "RETURNING id",
+        (name, norm, is_genre),
+    )
+    db.execute(
+        "INSERT INTO anime_tags(anime_id,tag_id,source,score) VALUES(?,?,?,?) "
+        "ON CONFLICT(anime_id,tag_id,source) DO UPDATE SET score=excluded.score",
+        (anime_id, tag_id, source, score),
     )
 
 
