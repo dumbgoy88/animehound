@@ -715,6 +715,11 @@ def decide(db: Database, run_id: int, anime_id: int, status: str) -> None:
             "hide_franchise": "hide_franchise"}.get(status)
     if kind:
         lib.feedback(anime_id, kind, context={"run_id": run_id})
+    if status == "accepted":
+        # "accept" means "I want to watch this": it goes onto the watchlist
+        db.execute("INSERT OR IGNORE INTO user_anime(anime_id) VALUES (?)", (anime_id,))
+        db.execute("UPDATE user_anime SET status='plan_to_watch', updated_at=? WHERE anime_id=? AND status IS NULL",
+                   (time.time(), anime_id))
 
 
 def undo_decision(db: Database, run_id: int) -> dict | None:

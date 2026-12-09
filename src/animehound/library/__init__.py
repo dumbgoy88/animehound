@@ -346,7 +346,7 @@ class Library:
             self.db.execute("DELETE FROM rec_decisions WHERE anime_id=?", (aid,))
             if k == "not_interested":
                 self.set_not_interested([aid], False)
-            if k == "save_later":
+            if k in ("save_later", "accept"):
                 self.db.execute("UPDATE user_anime SET status=NULL WHERE anime_id=? AND status='plan_to_watch'", (aid,))
             if k == "watched":
                 self.db.execute("UPDATE user_anime SET status=NULL WHERE anime_id=? AND status='completed'", (aid,))

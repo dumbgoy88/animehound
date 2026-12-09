@@ -75,6 +75,19 @@ Scores are heuristic match scores, not probabilities.
 """
 
 
+DECISION_TEXT = {
+    "accepted": "✓ added to your watchlist; won't be recommended again",
+    "watchlist": "🔖 saved to your watchlist",
+    "rejected": "✗ not interested; won't be recommended again (counts as mild negative feedback)",
+    "skipped": "↷ skipped; may show up in a future run",
+    "watched": "👁 marked as already watched (completed); rate it in the Library to improve recommendations",
+    "hide_franchise": "🚫 whole franchise hidden from future recommendations",
+    "more_like": "➕ noted: titles like this get boosted next run (R to re-run)",
+    "less_like": "➖ noted: titles like this get pushed down next run",
+    "non_anime": "marked as not anime; excluded from recommendations",
+}
+
+
 def _pop_label(pct) -> str:
     if pct is None:
         return "?"
@@ -774,7 +787,7 @@ class OrganizePane(ListPane):
 
 class DiscoverPane(ListPane):
     BINDINGS = ListPane.BINDINGS + [
-        Binding("R", "run", "Run"), Binding("y", "decide('accepted')", "Accept"), Binding("n", "decide('rejected')", "Reject"),
+        Binding("R", "run", "Run"), Binding("y", "decide('accepted')", "Want"), Binding("n", "decide('rejected')", "Not interested"),
         Binding("w", "decide('watchlist')", "Watchlist"), Binding("s", "decide('skipped')", "Skip"),
         Binding("h", "decide('hide_franchise')", "Hide fr."), Binding("m", "decide('more_like')", "More"),
         Binding("l", "decide('less_like')", "Less"), Binding("x", "decide('non_anime')", show=False),
@@ -791,6 +804,10 @@ class DiscoverPane(ListPane):
             yield Select([(o, o) for o in ("any", "mainstream", "less_mainstream", "hidden_gems", "obscure",
                                            "deep_cuts", "extremely_obscure")], value="any", id="rc-obs", allow_blank=False)
             yield Input(placeholder="mood tags / decades / seed ids (e.g. surreal, cozy | 1990 | 123)", id="rc-extra")
+        yield Static("[dim]R = generate list (or Enter in the text box), then for each title:  y = want to watch "
+                     "(→ watchlist) · n = not interested · s = skip · v = seen it · h = hide franchise · "
+                     "m / l = more / less like this · u = undo.  Decisions are remembered; R again re-runs.[/dim]",
+                     classes="bar")
         with Horizontal():
             yield DataTable(cursor_type="row", zebra_stripes=True)
             yield VerticalScroll(cover_widget("rc-cover"), Static("", id="rc-detail"), id="detail")
@@ -844,14 +861,21 @@ class DiscoverPane(ListPane):
         t = self.table
         cur = self.cursor_key()
         t.clear()
-        colors = {"accepted": MINT, "watchlist": MINT, "rejected": "#777777", "skipped": "#999999"}
+        labels = {"pending": ("", ""), "accepted": ("✓ watchlist", MINT), "watchlist": ("🔖 watchlist", MINT),
+                  "rejected": ("✗ not interested", "#888888"), "skipped": ("↷ skipped", "#999999"),
+                  "watched": ("👁 seen", LAV), "hide_franchise": ("🚫 franchise hidden", "#888888"),
+                  "more_like": ("➕ more like this", PEACH), "less_like": ("➖ less like this", "#888888"),
+                  "non_anime": ("not anime", "#888888")}
         for i in items:
-            t.add_row(str(i["rank"]), i["title"][:55], str(i["year"] or ""), i["format"] or "", f"{i['score']:.2f}",
-                      Text(i["status"], style=colors.get(i["status"], "")), key=str(i["anime_id"]))
+            label, color = labels.get(i["status"], (i["status"], ""))
+            decided = i["status"] != "pending"
+            t.add_row(str(i["rank"]), Text(i["title"][:55], style="dim" if decided else ""), str(i["year"] or ""),
+                      i["format"] or "", f"{i['score']:.2f}", Text(label, style=color), key=str(i["anime_id"]))
         if cur and cur in self.items:
             t.move_cursor(row=t.get_row_index(cur))
         pend = sum(1 for i in items if i["status"] == "pending")
-        self.app.sub_title = f"run #{self.run_id}: {len(items)} recommendations, {pend} to review"
+        self.app.sub_title = (f"run #{self.run_id}: {len(items)} recommendations · {len(items) - pend} decided · "
+                              f"{pend} to go")
 
     @on(DataTable.RowHighlighted)
     def detail(self, e: DataTable.RowHighlighted) -> None:
@@ -888,6 +912,9 @@ class DiscoverPane(ListPane):
                 decide(core.db, self.run_id, int(k), status)
         self.after_bulk()
         self.reload()
+        if keys:
+            title = self.items.get(keys[0], {}).get("title", "") if len(keys) == 1 else f"{len(keys)} titles"
+            self.app.notify(f"{title}: {DECISION_TEXT.get(status, status)}", timeout=3)
         if len(keys) == 1:
             self.table.action_cursor_down()
 
