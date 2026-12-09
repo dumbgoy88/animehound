@@ -648,9 +648,16 @@ class OrganizePage(Page):
         self.plan_pick.clear()
         for r in self.core.db.query("SELECT id, status, created_at FROM plans ORDER BY id DESC LIMIT 50"):
             self.plan_pick.addItem(f"#{r['id']} ({r['status']})", r["id"])
-        self.plan_pick.blockSignals(False)
-        if self.plan_id is None and self.plan_pick.count():
+        if self.plan_id is None:
             self.plan_id = self.plan_pick.itemData(0)
+        elif self.plan_pick.findData(self.plan_id) < 0:
+            row = self.core.db.one("SELECT status FROM plans WHERE id=?", (self.plan_id,))
+            if row:
+                self.plan_pick.addItem(f"#{self.plan_id} ({row['status']})", self.plan_id)
+            else:
+                self.plan_id = self.plan_pick.itemData(0)
+        self.plan_pick.setCurrentIndex(self.plan_pick.findData(self.plan_id) if self.plan_id is not None else -1)
+        self.plan_pick.blockSignals(False)
         self.reload()
 
     def _pick_plan(self, i):
@@ -916,9 +923,16 @@ class RecommendPage(Page):
         for r in self.core.db.query("SELECT id, mode, name, created_at, (SELECT count(*) FROM rec_items WHERE run_id=rec_runs.id) n "
                                     "FROM rec_runs ORDER BY id DESC LIMIT 100"):
             self.runs.addItem(f"#{r['id']} {r['name'] or r['mode']} ({r['n']})", r["id"])
-        self.runs.blockSignals(False)
-        if self.run_id is None and self.runs.count():
+        if self.run_id is None:
             self.run_id = self.runs.itemData(0)
+        if self.run_id is not None and self.runs.findData(self.run_id) < 0:
+            row = self.core.db.one("SELECT mode, name FROM rec_runs WHERE id=?", (self.run_id,))
+            if row:
+                self.runs.addItem(f"#{self.run_id} {row['name'] or row['mode']}", self.run_id)
+            else:
+                self.run_id = self.runs.itemData(0)
+        self.runs.setCurrentIndex(self.runs.findData(self.run_id) if self.run_id is not None else -1)
+        self.runs.blockSignals(False)
         self.reload()
 
     def _pick_run(self, i):
@@ -957,6 +971,9 @@ class RecommendPage(Page):
     def reload(self):
         from ..recommend.engine import run_items
         if not self.run_id:
+            self.model.set_rows([])
+            self.detail.clear()
+            self.note.clear()
             return
         items = run_items(self.core.db, self.run_id, "pending" if self.only_pending.isChecked() else None)
         for i in items:
