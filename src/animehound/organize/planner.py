@@ -393,9 +393,18 @@ class Organizer:
         ex = Executor(self.db, dest_root=plan["destination"], verify_hash=opts.verify_hash, cancel=cancel)
         done = failed = 0
         organized_dirs: dict[str, int] = {}
+        allowed = set(opts.include_classes)
         for i, it in enumerate(items):
             if cancel and cancel():
                 break
+            if it["release_id"] is not None and it["operation"] != "relocate":
+                cls = self.db.scalar("SELECT coalesce(user_class, auto_class) FROM releases WHERE id=?",
+                                     (it["release_id"],))
+                if cls not in allowed:
+                    self.db.execute("UPDATE plan_items SET status='skipped', error=? WHERE id=?",
+                                    (f"release is now classified '{cls}' (changed after planning)", it["id"]))
+                    _log.info("skipped %s: reclassified as %s after planning", it["source_path"], cls)
+                    continue
             if progress:
                 progress(i, len(items), it["source_path"])
             try:

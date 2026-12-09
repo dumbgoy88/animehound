@@ -145,3 +145,29 @@ def test_cancel(db, settings, lib):
     assert db.scalar("SELECT status FROM scans WHERE id=?", (sid,)) == "cancelled"
     sid2, _ = sc.scan(resume_scan_id=sid)
     assert db.scalar("SELECT status FROM scans WHERE id=?", (sid2,)) == "completed"
+
+
+def test_not_anime_applies_to_same_match_and_plans_skip_it(db, settings, tmp_path):
+    from animehound.library import Library
+    from animehound.organize.planner import Organizer, PlanOptions
+    root = tmp_path / "t"
+    (root / "Gakuen Alice Complete").mkdir(parents=True)
+    (root / "Gakuen Alice Complete" / "Gakuen Alice - 01.mkv").write_bytes(b"x")
+    (root / "[Group] Gakuen Alice - 02 [1080p].mkv").write_bytes(b"y")
+    dest = tmp_path / "Anime"
+    dest.mkdir()
+    sc = Scanner(db, settings)
+    sc.add_root(str(root))
+    sc.scan()
+    org = Organizer(db, settings)
+    pid = org.create_plan(PlanOptions(destination=str(dest)))
+    org.approve(pid)
+    lib = Library(db)
+    first = db.scalar("SELECT id FROM releases WHERE name LIKE 'Gakuen Alice Complete'")
+    lib.correct_release([first], cls="non_anime")
+    assert lib.last_propagated == 1
+    assert {r[0] for r in db.query("SELECT coalesce(user_class, auto_class) FROM releases")} == {"non_anime"}
+    res = org.apply(pid)  # stale plan: reclassified releases are skipped, nothing is linked
+    assert res["done"] == 0 and not list(dest.rglob("*.mkv"))
+    sc.scan(force=True)   # rule persists for future scans
+    assert {r[0] for r in db.query("SELECT coalesce(user_class, auto_class) FROM releases")} == {"non_anime"}

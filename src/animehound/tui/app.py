@@ -41,6 +41,7 @@ DataTable > .datatable--cursor {{ background: #3b3150; }}
 #detail {{ width: 46%; border-left: tall {LAV}; padding: 0 1; }}
 .cover {{ width: 24; height: 16; margin: 0 1 1 0; }}
 #side {{ width: 46%; border-left: tall {LAV}; padding: 0 1; }}
+#detail:focus, #side:focus {{ border-left: tall {PINK}; background: #20202c; }}
 .bar {{ height: auto; padding: 0 1; }}
 .bar Input {{ width: 1fr; }}
 .bar Select {{ width: 24; }}
@@ -59,6 +60,7 @@ HELP = """
 
 
 **Lists**: `j/k` move · `g/G` top/bottom · `space` select · `ctrl+a` select all visible · `/` search · `esc` clear selection
+`tab` jump between list and right-hand pane · `→` / `←` go to the right pane / back to the list (scroll the pane with arrows/PgUp/PgDn)
 
 **Library**: `r` then `1-9`/`0` rate (0 = 10; `r -` clears) · `f` favourite · `w` completed · `p` plan to watch · `d` dropped
 `t` tag selection · `T` negative tag · `x` exclude from training · `enter`/`e` episodes (pick & play) · `o` open folder · `P` play next episode
@@ -315,6 +317,17 @@ class HelpScreen(ModalScreen):
 
 # ---------------------------------------------------------------- base list
 
+class PaneTable(DataTable):
+    """Row table whose → key jumps to the pane on the right (rows have no columns to move through)."""
+
+    def action_cursor_right(self) -> None:
+        for anc in self.ancestors:
+            if isinstance(anc, ListPane):
+                anc.action_focus_side()
+                return
+        super().action_cursor_right()
+
+
 class ListPane(Vertical):
     """DataTable with multi-selection helpers."""
     BINDINGS = [
@@ -322,7 +335,29 @@ class ListPane(Vertical):
         Binding("g", "top", show=False), Binding("G", "bottom", show=False),
         Binding("space", "toggle", "Select"), Binding("ctrl+a", "select_all", "Select all", show=False),
         Binding("escape", "clear_sel", show=False),
+        Binding("tab", "toggle_pane", "Pane", show=False), Binding("right", "focus_side", show=False),
+        Binding("left", "focus_table", show=False),
     ]
+
+    def _side(self):
+        q = self.query("#detail, #side")
+        return q.first() if q else None
+
+    def action_toggle_pane(self) -> None:
+        """Tab: jump between the list and the detail pane (from a text box: back to the list)."""
+        side = self._side()
+        if side is not None and self.table.has_focus:
+            side.focus()
+        else:
+            self.table.focus()
+
+    def action_focus_side(self) -> None:
+        side = self._side()
+        if side is not None:
+            side.focus()
+
+    def action_focus_table(self) -> None:
+        self.table.focus()
 
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
@@ -488,7 +523,7 @@ class LibraryPane(ListPane):
             yield Select([("title", "title"), ("year", "year"), ("rating", "rating"), ("added", "added")],
                          value="title", id="lib-sort", allow_blank=False)
         with Horizontal():
-            yield DataTable(cursor_type="row", zebra_stripes=True)
+            yield PaneTable(cursor_type="row", zebra_stripes=True)
             yield VerticalScroll(cover_widget("lib-cover"), Static("", id="lib-detail"), id="detail")
 
     def on_mount(self) -> None:
@@ -689,7 +724,7 @@ class ReviewPane(ListPane):
 
     def compose(self) -> ComposeResult:
         with Horizontal():
-            yield DataTable(cursor_type="row", zebra_stripes=True)
+            yield PaneTable(cursor_type="row", zebra_stripes=True)
             yield VerticalScroll(Static("", id="rv-detail"), id="detail")
 
     def on_mount(self) -> None:
@@ -738,7 +773,11 @@ class ReviewPane(ListPane):
         self.reload()
 
     def action_non_anime(self) -> None:
-        self.app.core.library.correct_release(self._ids(), cls="non_anime")
+        lib = self.app.core.library
+        n = lib.correct_release(self._ids(), cls="non_anime")
+        extra = lib.last_propagated
+        self.app.notify(f"{n} marked not anime" + (f"; also applied to {extra} other release(s) matched to the "
+                                                   f"same title" if extra else ""))
         self.after_bulk()
         self.reload()
 
@@ -790,7 +829,7 @@ class OrganizePane(ListPane):
                          value="auto", id="org-strategy", allow_blank=False)
         yield Static("", id="org-summary")
         with Horizontal():
-            yield DataTable(cursor_type="row", zebra_stripes=True)
+            yield PaneTable(cursor_type="row", zebra_stripes=True)
             yield VerticalScroll(Static("", id="org-item"), Static("", id="org-tree"), id="side")
 
     def on_mount(self) -> None:
@@ -827,6 +866,15 @@ class OrganizePane(ListPane):
         org = core.organizer()
         items = org.items(self.plan_id)
         s = org.summary(self.plan_id)
+        opts = json.loads(core.db.scalar("SELECT options FROM plans WHERE id=?", (self.plan_id,)) or "{}")
+        allowed = set(opts.get("include_classes", ["anime"]))
+        cls_now = {r[0]: r[1] for r in core.db.query(
+            "SELECT i.release_id, coalesce(r.user_class, r.auto_class) FROM plan_items i JOIN releases r "
+            "ON r.id=i.release_id WHERE i.plan_id=? GROUP BY i.release_id", (self.plan_id,))}
+        stale = {rid for rid, c in cls_now.items() if c not in allowed}
+        for i in items:
+            if i["release_id"] in stale and i["status"] in ("pending", "approved"):
+                i["status"] = "stale"
         dest = core.db.scalar("SELECT destination FROM plans WHERE id=?", (self.plan_id,))
         st = {}
         for i in items:
@@ -835,11 +883,13 @@ class OrganizePane(ListPane):
         self.query_one("#org-summary", Static).update(
             f"[b]Plan {self.plan_id}[/b] → {dest}  · {s.get('files', 0)} files · {human(s.get('bytes'))} · ops {s.get('by_op')}"
             f" · extra storage [b]{human(s.get('extra_bytes'))}[/b] · conflicts {s.get('conflicts')} · seeding affected "
-            f"{s.get('seeding_affected')} · status {st} {warn}")
+            f"{s.get('seeding_affected')} · status {st} {warn}"
+            + (f"\n[b red]{len(stale)} release(s) in this plan were reclassified since it was made (shown as "
+               f"'stale'; they will be skipped). Press n for a fresh plan.[/]" if stale else ""))
         t = self.table
         saved = self.remember_cursor()
         t.clear()
-        colors = {"approved": MINT, "done": MINT, "blocked": "red", "failed": "red", "rejected": "#777777",
+        colors = {"approved": MINT, "done": MINT, "blocked": "red", "failed": "red", "rejected": "#777777", "stale": "red",
                   "skipped": "#777777"}
         tree: dict = {}
         for i in items:
@@ -847,7 +897,7 @@ class OrganizePane(ListPane):
             rel = os.path.relpath(i["dest_path"], dest) if i["dest_path"] else "-"
             t.add_row(i["operation"], Text(i["status"], style=colors.get(i["status"], "")),
                       os.path.basename(i["source_path"])[:50], rel[:60], notes[:60], key=str(i["id"]))
-            if i["dest_path"] and i["status"] not in ("rejected", "blocked", "skipped", "rolled_back"):
+            if i["dest_path"] and i["status"] not in ("rejected", "blocked", "skipped", "rolled_back", "stale"):
                 node = tree
                 for part in rel.split("/")[:-1]:
                     node = node.setdefault(part, {"__files__": 0, "__approved__": 0})
@@ -972,7 +1022,7 @@ class DiscoverPane(ListPane):
                      "m / l = more / less like this · u = undo.  Decisions are remembered; R again re-runs.[/dim]",
                      classes="bar")
         with Horizontal():
-            yield DataTable(cursor_type="row", zebra_stripes=True)
+            yield PaneTable(cursor_type="row", zebra_stripes=True)
             yield VerticalScroll(cover_widget("rc-cover"), Static("", id="rc-detail"), id="detail")
 
     def on_mount(self) -> None:

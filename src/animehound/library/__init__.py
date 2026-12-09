@@ -386,18 +386,39 @@ class Library:
             out.append(d)
         return out
 
+    last_propagated = 0
+
     def correct_release(self, release_ids: Iterable[int], *, anime_id: int | None = None,
                         cls: str | None = None, category: str | None = None) -> int:
+        """User correction. ``last_propagated`` tells how many *other* releases a
+        non-anime verdict was also applied to."""
         ids = list(release_ids)
+        wrong_matches: set[int] = set()
+        self.last_propagated = 0
         with self.db.tx():
             for rid in ids:
                 if anime_id is not None:
                     self.db.execute("UPDATE releases SET user_anime_id=?, user_class=coalesce(?, 'anime'), "
                                     "review_state='confirmed' WHERE id=?", (anime_id, cls, rid))
                 elif cls is not None:
+                    if cls in ("non_anime", "ignored"):
+                        matched = self.db.scalar("SELECT coalesce(user_anime_id, auto_anime_id) FROM releases "
+                                                 "WHERE id=?", (rid,))
+                        if matched:
+                            wrong_matches.add(matched)
                     self.db.execute("UPDATE releases SET user_class=?, user_category=coalesce(?, user_category), "
                                     "review_state='confirmed', user_anime_id=CASE WHEN ?='non_anime' THEN NULL "
                                     "ELSE user_anime_id END WHERE id=?", (cls, category, cls, rid))
+            # "Not anime" is about the *match*: apply it to every other release that was
+            # automatically matched to the same catalog entry, and remember it as a rule
+            # (visible/removable via `animehound rules`) so future releases follow suit.
+            for aid in wrong_matches:
+                self.db.execute("INSERT OR IGNORE INTO exclusion_rules(level, pattern, action, note) "
+                                "VALUES ('title', ?, 'force_non_anime', 'marked not anime in review')", (str(aid),))
+                cur = self.db.execute(
+                    "UPDATE releases SET user_class='non_anime', review_state='confirmed' WHERE user_class IS NULL "
+                    "AND user_anime_id IS NULL AND auto_anime_id=?", (aid,))
+                self.last_propagated += cur.rowcount
         return len(ids)
 
     def confirm_releases(self, release_ids: Iterable[int]) -> int:

@@ -38,6 +38,9 @@ SKIP_NAMES = {"lost+found", ".Trash", ".Trash-1000", "$RECYCLE.BIN", "System Vol
 CONTAINER_NAMES = {"anime", "tv", "movies", "series", "shows", "downloads", "completed", "complete",
                    "torrents", "incoming", "seeding", "media", "videos", "video"}
 MAX_DEPTH = 12
+# Bump when parsing/matching/classification logic changes: the next scan then re-checks
+# every release (automatic verdicts only -- user corrections are never touched).
+CLASSIFIER_VERSION = 2
 log = logging.getLogger("animehound.scanner")
 
 
@@ -316,6 +319,10 @@ class Scanner:
                 "INSERT INTO scans(started_at, status, root_ids) VALUES (?, 'running', ?)",
                 (time.time(), jdump([r["id"] for r in roots]))).lastrowid
         stats = ScanStats()
+        upgrade = (self.db.kv_get("classifier.version") or 0) < CLASSIFIER_VERSION
+        if upgrade:
+            force = True
+            log.info("classifier updated: re-checking all releases (your corrections are kept)")
         all_roots = self.roots()
         library_paths = [r["path"] for r in all_roots if r["kind"] == "library"]
         status = "completed"
@@ -329,6 +336,8 @@ class Scanner:
                 done_roots.append(root["id"])
                 self.db.execute("UPDATE scans SET resume_state=? WHERE id=?",
                                 (jdump({"done_roots": done_roots}), scan_id))
+            if upgrade and root_ids is None:
+                self.db.kv_set("classifier.version", CLASSIFIER_VERSION)
         except ScanCancelled:
             status = "cancelled"
         except BaseException as e:

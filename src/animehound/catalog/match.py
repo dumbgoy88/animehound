@@ -169,6 +169,9 @@ class TitleMatcher:
         elif pr.season in (None, 1):
             if re.search(r"\b(2nd|3rd|\d+th) season\b|\bseason [2-9]\b", low):
                 score -= 0.04
+        if fmt == "MOVIE" and ((pr.episode_end or 0) >= 3 or (pr.is_batch and pr.season)):
+            score -= 0.3
+            reasons.append("multi-episode/season release vs a single movie")
         top_ep = pr.episode_end or pr.episode
         if top_ep and eps and top_ep > eps + 1 and not pr.season:
             score -= 0.1

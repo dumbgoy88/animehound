@@ -236,6 +236,16 @@ def parse_name(name: str, *, is_dir: bool = False) -> ParsedRelease:
     sm = _SEASON_WORD.search(" ".join(cands))
     if sm and pr.season is None:
         pr.season = int(next(g for g in sm.groups() if g))
+    # "Show S01-S10", "Show S02" (directory names): season ranges are not part of the title
+    sr = re.search(r"\bS(\d{1,2})\s*[-–]\s*S(\d{1,2})\b", name, re.I)
+    if sr:
+        pr.season = pr.season or int(sr.group(1))
+        pr.is_batch = True
+    cands = [re.sub(r"\s*\bS\d{1,2}(?:\s*[-–]\s*S\d{1,2})?$", "", c, flags=re.I).strip() for c in cands]
+    if pr.year is None:  # "(1968-)", "(1971- 360p ...)", "(1968-2003)"
+        ym = re.search(r"\((19[4-9]\d|20[0-4]\d)\s*[-–]", name)
+        if ym:
+            pr.year = int(ym.group(1))
     cands = [c for c in dict.fromkeys(c.strip() for c in cands) if c and not c.isdigit()]
     pr.title_candidates = cands
     pr.title = cands[0] if cands else None
