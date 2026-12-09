@@ -214,3 +214,20 @@ def test_jellyfin_renaming(db, settings, scanned):
     pid = org.create_plan(PlanOptions(destination=str(dest), rename_files=True, naming_convention="jellyfin"))
     dests = [i["dest_path"] for i in org.items(pid) if "Banana Fish" in i["dest_path"]]
     assert any(d.endswith("Banana Fish (2018)/Season 01/Banana Fish S01E07.mkv") for d in dests), dests[:3]
+
+
+def test_episode_list_keeps_bonus_separate(db, settings, tmp_path):
+    from animehound.library.media import episode_files
+    root = tmp_path / "t"
+    rel = root / "[Group] Gakuen Alice [1080p][BD]"
+    (rel / "Bonus").mkdir(parents=True)
+    for e in range(1, 4):
+        (rel / f"[Group] Gakuen Alice - {e:02d} [1080p].mkv").write_bytes(b"v")
+        (rel / "Bonus" / f"[Group] Gakuen Alice VOL.1 Bonus - {e:02d} [1080p].mkv").write_bytes(b"b")
+    sc = Scanner(db, settings)
+    sc.add_root(str(root))
+    sc.scan()
+    aid = db.scalar("SELECT id FROM anime WHERE title='Gakuen Alice'")
+    main = episode_files(db, aid)
+    assert [f["episode"] for f in main] == [1, 2, 3] and not any("Bonus" in f["path"] for f in main)
+    assert len(episode_files(db, aid, include_extras=True)) == 6

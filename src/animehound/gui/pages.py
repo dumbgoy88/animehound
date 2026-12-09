@@ -75,6 +75,81 @@ class CatalogSearchDialog(QDialog):
             self.accept()
 
 
+class EpisodeDialog(QDialog):
+    """Pick episodes to play; toggle watched; extras on request."""
+
+    def __init__(self, parent, core, anime_id: int, title: str):
+        super().__init__(parent)
+        self.core, self.anime_id = core, anime_id
+        self.setWindowTitle(f"Episodes — {title}")
+        self.resize(900, 560)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel(f"<b style='color:{PINK}'>{title}</b> — double-click to play · episodes are marked "
+                             "watched after 90% in mpv"))
+        self.extras = QCheckBox("show extras / bonus")
+        self.extras.toggled.connect(self.reload)
+        lay.addWidget(self.extras)
+        self.model = DictTableModel([("ep", "Ep"), ("watched", "✓", lambda v, r: "✓" if v else ""),
+                                     ("file", "File"), ("release", "Release")])
+        self.view = TableView(self.model)
+        self.view.doubleClicked.connect(lambda *_: self.play_sel())
+        lay.addWidget(self.view, 1)
+        row = QHBoxLayout()
+        row.addWidget(button("Play selected", self.play_sel, primary=True))
+        row.addWidget(button("Play from here", self.play_from))
+        row.addWidget(button("Toggle watched", self.toggle_watched))
+        row.addStretch(1)
+        row.addWidget(button("Close", self.accept))
+        lay.addLayout(row)
+        self.reload()
+
+    def reload(self, *_):
+        from ..library.media import episode_files, next_unwatched
+        files = episode_files(self.core.db, self.anime_id, include_extras=self.extras.isChecked())
+        for f in files:
+            f["ep"] = "extra" if f["is_extra"] else (f"{f['episode']:g}" if f["episode"] is not None else "?")
+            f["file"] = os.path.basename(f["path"])
+        cur = self.view.currentIndex().row()
+        self.model.set_rows(files)
+        self.view.setColumnWidth(2, 520)
+        nxt = next_unwatched(self.core.db, self.anime_id)
+        idx = next((i for i, f in enumerate(files) if nxt and f["id"] == nxt["id"]), 0)
+        if files:
+            self.view.selectRow(cur if 0 <= cur < len(files) else idx)
+
+    def _play(self, files):
+        from ..library.media import PlayerSession, mark_watched_by_path
+        paths = self.core.paths
+
+        def watched(p):
+            from ..core import App as Core
+            c = Core(paths=paths)
+            mark_watched_by_path(c.db, p)
+            c.db.close()
+        try:
+            PlayerSession(self.core.settings, on_watched=watched).play([f["path"] for f in files])
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Player", str(e))
+
+    def play_sel(self):
+        rows = self.view.selected_rows()
+        if rows:
+            self._play(rows)
+
+    def play_from(self):
+        r = self.view.current_row()
+        if r:
+            files = self.model.rows
+            i = files.index(r)
+            self._play([f for f in files[i:] if f["is_extra"] == r["is_extra"]])
+
+    def toggle_watched(self):
+        for r in self.view.selected_rows():
+            if not r["is_extra"] and r["episode"] is not None:
+                self.core.library.mark_episode(self.anime_id, r["episode"], not r["watched"])
+        self.reload()
+
+
 # ---------------------------------------------------------------------------
 class DashboardPage(Page):
     title = "Dashboard"
@@ -194,7 +269,7 @@ class LibraryPage(Page):
         from ..library import EntryFilter  # noqa: F401
         lay = QVBoxLayout(self)
         lay.addWidget(header("Library", "Space/ctrl/shift to multi-select · 1–9,0 rate · F favourite · W completed · "
-                                        "P plan · D dropped · T tag · Enter details · O open folder · ctrl+P play next"))
+                                        "P plan · D dropped · T tag · E / double-click episodes · O open folder · ctrl+P play next"))
         bar = QHBoxLayout()
         self.search = QLineEdit()
         self.search.setPlaceholderText("Fuzzy search titles (any language)…")
@@ -228,7 +303,7 @@ class LibraryPage(Page):
         self.table.verticalHeader().setDefaultSectionSize(44)
         self.table.selectionModel().currentRowChanged.connect(self.show_details)
         self.table.customContextMenuRequested.connect(self.context_menu)
-        self.table.doubleClicked.connect(lambda *_: self.play())
+        self.table.doubleClicked.connect(lambda *_: self.episodes())
         self.grid = QListView()
         self.grid.setViewMode(QListView.IconMode)
         self.grid.setIconSize(QSize(120, 170))
@@ -259,6 +334,7 @@ class LibraryPage(Page):
         add_shortcut(self, "Shift+T", lambda: self.tag(-1))
         add_shortcut(self, "O", self.open_folder)
         add_shortcut(self, "Ctrl+P", self.play)
+        add_shortcut(self, "E", self.episodes)
         add_shortcut(self, "Ctrl+F", lambda: self.search.setFocus())
         win.art.updated.connect(lambda: self.table.viewport().update() or self.grid.viewport().update())
 
@@ -367,8 +443,15 @@ class LibraryPage(Page):
         except (OSError, ValueError) as e:
             QMessageBox.warning(self, "Player", str(e))
 
+    def episodes(self) -> None:
+        r = self.table.current_row()
+        if r:
+            EpisodeDialog(self, self.core, r["id"], r["title"]).exec()
+            self.reload()
+
     def context_menu(self, pos) -> None:
         m = QMenu(self)
+        m.addAction("Episodes…", self.episodes)
         m.addAction("Play next episode", self.play)
         m.addAction("Open folder", self.open_folder)
         m.addSeparator()

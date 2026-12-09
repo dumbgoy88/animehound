@@ -578,13 +578,26 @@ def cmd_probe(app: App, a) -> int:
 
 
 def cmd_play(app: App, a) -> int:
-    from ..library.media import PlayerSession, mark_watched_by_path, next_unwatched
-    f = next_unwatched(app.db, a.anime)
-    if not f:
-        err.print("no playable unwatched episode found")
+    from ..library.media import PlayerSession, episode_files, mark_watched_by_path, next_unwatched
+    files = episode_files(app.db, a.anime, include_extras=a.extras)
+    if a.list:
+        for f in files:
+            ep = "extra" if f["is_extra"] else (f"{f['episode']:g}" if f["episode"] is not None else "?")
+            con.print(f"{ep:>6} {'✓' if f['watched'] else ' '} {f['path']}", markup=False, highlight=False)
+        return 0
+    if a.episode is not None:
+        pick = [f for f in files if not f["is_extra"] and f["episode"] == a.episode]
+        if a.to_end and pick:
+            i = files.index(pick[0])
+            pick = [f for f in files[i:] if not f["is_extra"]]
+    else:
+        nxt = next_unwatched(app.db, a.anime)
+        pick = [nxt] if nxt else []
+    if not pick:
+        err.print("no matching playable file (see: animehound play ID --list)")
         return 1
-    PlayerSession(app.settings, on_watched=lambda p: mark_watched_by_path(app.db, p)).play([f["path"]])
-    con.print(f"playing {f['path']}")
+    PlayerSession(app.settings, on_watched=lambda p: mark_watched_by_path(app.db, p)).play([f["path"] for f in pick])
+    con.print(f"playing {len(pick)} file(s): {pick[0]['path']}")
     return 0
 
 
@@ -869,8 +882,12 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("probe", help="inspect media files with ffprobe (read-only)")
     s.set_defaults(fn=cmd_probe)
 
-    s = sub.add_parser("play", help="play the next unwatched episode")
+    s = sub.add_parser("play", help="play episodes (default: next unwatched)")
     s.add_argument("anime", type=int)
+    s.add_argument("--list", action="store_true", help="list playable episodes")
+    s.add_argument("--extras", action="store_true", help="include bonus/NCOP files in --list")
+    s.add_argument("-e", "--episode", type=float, help="play this episode number")
+    s.add_argument("--to-end", action="store_true", help="with --episode: queue the rest as a playlist")
     s.set_defaults(fn=cmd_play)
 
     s = sub.add_parser("logs", help="show / follow the activity log")

@@ -93,20 +93,43 @@ def probe_files(db: Database, file_ids: list[int] | None = None, *, only_missing
 # Playback
 # ---------------------------------------------------------------------------
 
-def episode_files(db: Database, anime_id: int) -> list[dict]:
-    rows = db.query("SELECT f.id, f.path, f.episode, f.season, f.parsed FROM files f JOIN release_effective r "
-                    "ON r.id=f.release_id WHERE r.eff_anime_id=? AND f.kind='video' AND f.status='present' "
-                    "AND f.is_partial=0 ORDER BY coalesce(f.season, 1), f.episode, f.path", (anime_id,))
-    seen_inodes, out = set(), []
+def episode_files(db: Database, anime_id: int, *, include_extras: bool = False) -> list[dict]:
+    """Playable files for an anime: main episodes in order (one per episode number;
+    hardlinked copies collapsed), optionally followed by extras (Bonus/NCOP/...).
+
+    Each row: id, path, episode, season, is_extra, watched, release.
+    """
+    rows = db.query("SELECT f.id, f.path, f.episode, f.episode_end, f.season, f.parsed, f.dev, f.inode, "
+                    "r.path AS release_path, lr.kind AS root_kind FROM files f "
+                    "JOIN release_effective r ON r.id=f.release_id JOIN library_roots lr ON lr.id=r.root_id "
+                    "WHERE r.eff_anime_id=? AND f.kind='video' AND f.status='present' AND f.is_partial=0 "
+                    "ORDER BY lr.kind='library' DESC, f.path", (anime_id,))
+    watched = {r[0] for r in db.query("SELECT episode FROM watch_progress WHERE anime_id=?", (anime_id,))}
+    seen_inode: set = set()
+    seen_ep: set = set()
+    main, extras = [], []
     for r in rows:
         d = dict(r)
-        # prefer a single path per physical file (hardlinks) and per episode
-        key = (d["season"], d["episode"]) if d["episode"] is not None else d["path"]
-        if key in seen_inodes:
+        if d["inode"] is not None:
+            ino = (d["dev"], d["inode"])
+            if ino in seen_inode:
+                continue  # same physical file (hardlink in the organized library)
+            seen_inode.add(ino)
+        pr = json.loads(d.pop("parsed") or "{}")
+        d["is_extra"] = bool(pr.get("is_extra"))
+        d["release"] = os.path.basename(d.pop("release_path"))
+        d["watched"] = d["episode"] in watched and not d["is_extra"]
+        if d["is_extra"]:
+            extras.append(d)
             continue
-        seen_inodes.add(key)
-        out.append(d)
-    return out
+        key = (d["season"] or 1, d["episode"]) if d["episode"] is not None else d["path"]
+        if key in seen_ep:
+            continue  # another release of the same episode
+        seen_ep.add(key)
+        main.append(d)
+    main.sort(key=lambda d: (d["season"] or 1, d["episode"] if d["episode"] is not None else 1e9, d["path"]))
+    extras.sort(key=lambda d: d["path"])
+    return main + (extras if include_extras else [])
 
 
 def next_unwatched(db: Database, anime_id: int) -> dict | None:
@@ -188,10 +211,12 @@ class PlayerSession:
 
 
 def mark_watched_by_path(db: Database, path: str) -> bool:
-    r = db.one("SELECT f.episode, r.eff_anime_id AS anime_id FROM files f JOIN release_effective r ON r.id=f.release_id "
-               "WHERE f.path=?", (path,))
+    r = db.one("SELECT f.episode, f.parsed, r.eff_anime_id AS anime_id FROM files f JOIN release_effective r "
+               "ON r.id=f.release_id WHERE f.path=?", (path,))
     if not r or r["anime_id"] is None or r["episode"] is None:
         return False
+    if json.loads(r["parsed"] or "{}").get("is_extra"):
+        return False  # bonus/NCOP numbering is not the episode numbering
     from . import Library
     Library(db).mark_episode(r["anime_id"], r["episode"])
     return True

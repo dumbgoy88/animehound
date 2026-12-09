@@ -137,7 +137,7 @@ The shortcut labels below match the applications' own help and headers.
 > **TUI Lists** `j/k` move · `g/G` top/bottom · `space` select · `ctrl+a` select all visible · `/` search · `esc` clear selection
 
 > **TUI Library** `r` then `1-9`/`0` rate (0 = 10; `r -` clears) · `f` favourite · `w` completed · `p` plan to watch · `d` dropped
-> `t` tag selection · `T` negative tag · `x` exclude from training · `enter` details · `o` open folder · `P` play next episode
+> `t` tag selection · `T` negative tag · `x` exclude from training · `enter`/`e` episode picker (`enter` play · `a` play from here · `w` watched · `x` extras) · `o` open folder · `P` play next episode
 
 > **GUI Library** Space/ctrl/shift to multi-select · 1–9,0 rate · F favourite · W completed · P plan · D dropped · T tag · Enter details · O open folder · ctrl+P play next
 

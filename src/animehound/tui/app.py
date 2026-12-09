@@ -61,7 +61,9 @@ HELP = """
 **Lists**: `j/k` move · `g/G` top/bottom · `space` select · `ctrl+a` select all visible · `/` search · `esc` clear selection
 
 **Library**: `r` then `1-9`/`0` rate (0 = 10; `r -` clears) · `f` favourite · `w` completed · `p` plan to watch · `d` dropped
-`t` tag selection · `T` negative tag · `x` exclude from training · `enter` details · `o` open folder · `P` play next episode
+`t` tag selection · `T` negative tag · `x` exclude from training · `enter`/`e` episodes (pick & play) · `o` open folder · `P` play next episode
+
+**Episodes window**: `enter` play · `a` play from here (playlist) · `w` toggle watched · `x` show extras/bonus · `esc` close
 
 **Review**: `a` accept verdict · `n` not anime · `i` ignore · `c` change match · `e` exclusion rule for directory
 
@@ -193,6 +195,101 @@ class CatalogPicker(ModalScreen[int | None]):
         self.dismiss(int(e.row_key.value))
 
     def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class EpisodePicker(ModalScreen):
+    """Choose what to play. enter = play this · a = play from here to the end ·
+    w = toggle watched · x = show/hide extras · esc = close."""
+    BINDINGS = [Binding("escape,q", "close", "Close"), Binding("a", "play_from", "Play from here"),
+                Binding("w", "toggle_watched", "Watched"), Binding("x", "toggle_extras", "Extras"),
+                Binding("j", "down", show=False), Binding("k", "up", show=False)]
+
+    def __init__(self, core: Core, anime_id: int, title: str):
+        super().__init__()
+        self.core, self.anime_id, self.title_ = core, anime_id, title
+        self.show_extras = False
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="modal", id="ep-modal"):
+            yield Static(f"[b {PINK}]{self.title_}[/]  [dim]enter play · a play from here (playlist) · "
+                         f"w watched · x extras · esc close[/dim]")
+            yield DataTable(cursor_type="row", zebra_stripes=True, id="ep-table")
+
+    def on_mount(self) -> None:
+        self.query_one("#ep-modal").styles.width = "90%"
+        t = self.query_one(DataTable)
+        t.add_columns("ep", "✓", "file", "release")
+        self.reload()
+        t.focus()
+
+    def reload(self) -> None:
+        from ..library.media import episode_files, next_unwatched
+        self.files = episode_files(self.core.db, self.anime_id, include_extras=self.show_extras)
+        t = self.query_one(DataTable)
+        cur = t.cursor_row
+        t.clear()
+        for i, f in enumerate(self.files):
+            ep = "extra" if f["is_extra"] else (f"{f['episode']:g}" if f["episode"] is not None else "?")
+            if f.get("season") and f["season"] > 1 and not f["is_extra"]:
+                ep = f"S{f['season']}E{ep}"
+            t.add_row(Text(ep, style=LAV if f["is_extra"] else ""), "✓" if f["watched"] else "",
+                      os.path.basename(f["path"])[:80], f["release"][:40], key=str(i))
+        if self.files:
+            nxt = next_unwatched(self.core.db, self.anime_id)
+            idx = next((i for i, f in enumerate(self.files) if nxt and f["id"] == nxt["id"]), 0)
+            t.move_cursor(row=cur if cur and cur < len(self.files) else idx)
+
+    def _current(self) -> int | None:
+        t = self.query_one(DataTable)
+        return t.cursor_row if self.files and 0 <= t.cursor_row < len(self.files) else None
+
+    def _play(self, files: list[dict]) -> None:
+        from ..library.media import PlayerSession, mark_watched_by_path
+        core = self.core
+        paths = core.paths
+
+        def watched(path):
+            c = Core(paths=paths)
+            mark_watched_by_path(c.db, path)
+            c.db.close()
+        try:
+            PlayerSession(core.settings, on_watched=watched).play([f["path"] for f in files])
+            self.app.notify(f"playing {len(files)} file(s); episodes are marked watched after 90%")
+        except (OSError, ValueError) as e:
+            self.app.notify(str(e), severity="error")
+
+    @on(DataTable.RowSelected)
+    def _selected(self, e: DataTable.RowSelected) -> None:
+        i = self._current()
+        if i is not None:
+            self._play([self.files[i]])
+
+    def action_play_from(self) -> None:
+        i = self._current()
+        if i is not None:
+            self._play([f for f in self.files[i:] if f["is_extra"] == self.files[i]["is_extra"]])
+
+    def action_toggle_watched(self) -> None:
+        i = self._current()
+        if i is None or self.files[i]["is_extra"] or self.files[i]["episode"] is None:
+            return
+        f = self.files[i]
+        self.core.library.mark_episode(self.anime_id, f["episode"], not f["watched"])
+        self.reload()
+        self.query_one(DataTable).action_cursor_down()
+
+    def action_toggle_extras(self) -> None:
+        self.show_extras = not self.show_extras
+        self.reload()
+
+    def action_down(self) -> None:
+        self.query_one(DataTable).action_cursor_down()
+
+    def action_up(self) -> None:
+        self.query_one(DataTable).action_cursor_up()
+
+    def action_close(self) -> None:
         self.dismiss(None)
 
 
@@ -365,7 +462,8 @@ class LibraryPane(ListPane):
         Binding("r", "start_rating", "Rate"), Binding("f", "fav", "Fav"), Binding("w", "status('completed')", "Done"),
         Binding("p", "status('plan_to_watch')", "Plan"), Binding("d", "status('dropped')", "Drop"),
         Binding("t", "tag(1)", "Tag"), Binding("T", "tag(-1)", show=False), Binding("x", "exclude", show=False),
-        Binding("slash", "search", "Search"), Binding("o", "open", "Folder"), Binding("P", "play", "Play"),
+        Binding("slash", "search", "Search"), Binding("o", "open", "Folder"), Binding("P", "play", "Play next"),
+        Binding("e", "episodes", "Episodes"),
         Binding("ctrl+r", "reload", show=False),
     ]
 
@@ -541,6 +639,17 @@ class LibraryPane(ListPane):
         if r:
             from ..library.media import open_folder
             open_folder(r["path"] if r["is_dir"] else os.path.dirname(r["path"]))
+
+    def action_episodes(self) -> None:
+        k = self.cursor_key()
+        if not k:
+            return
+        title = self.app.core.db.scalar("SELECT title FROM anime WHERE id=?", (int(k),)) or ""
+        self.app.push_screen(EpisodePicker(self.app.core, int(k), title), lambda _: self.reload())
+
+    @on(DataTable.RowSelected)
+    def _row_selected(self, e: DataTable.RowSelected) -> None:
+        self.action_episodes()
 
     def action_play(self) -> None:
         k = self.cursor_key()
