@@ -1529,6 +1529,11 @@ class AnimeHoundTUI(App):
         yield Footer()
 
     def on_mount(self) -> None:
+        try:
+            from ..downloads import Downloads
+            Downloads(self.core).mark_stale()  # XDCC transfers from a previous session can't still be running
+        except Exception:
+            pass
         self.query_one(Dashboard).refresh_stats(self.core)
         if not self.core.catalog_ready():
             self.log_line("[yellow]Catalog is empty — press C to download & import the offline anime database.[/]")
