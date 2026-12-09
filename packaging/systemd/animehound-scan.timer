@@ -1,0 +1,9 @@
+[Unit]
+Description=Scan AnimeHound libraries daily
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target

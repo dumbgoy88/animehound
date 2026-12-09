@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch AnimeHound libraries for changes
+
+[Service]
+ExecStart=%h/.local/bin/animehound watch
+
+[Install]
+WantedBy=default.target
