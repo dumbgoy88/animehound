@@ -18,7 +18,7 @@ Scanning reads media and writes its findings to the local database. It moves, re
 From the repository root, install the tools and choose one installation method.
 
 ```sh
-sudo pacman -S uv ffmpeg mpv
+sudo pacman -S --needed uv ffmpeg mpv   # skip if `uv`, `ffprobe` and `mpv` already exist
 scripts/install.sh
 # Or install only the commands:
 # uv tool install .
