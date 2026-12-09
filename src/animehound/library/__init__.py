@@ -34,7 +34,12 @@ STARTER_TAGS = {
 ENTRY_SQL = """
 WITH owned AS MATERIALIZED (
   SELECT coalesce(r.user_anime_id, r.auto_anime_id) AS anime_id,
-         count(*) AS n_releases, sum(r.video_count) AS n_videos, sum(r.total_size) AS bytes,
+         -- organized library copies (usually hardlinks) are not extra releases
+         CASE WHEN sum(lr.kind != 'library') > 0 THEN sum(lr.kind != 'library') ELSE count(*) END AS n_releases,
+         CASE WHEN sum(lr.kind != 'library') > 0 THEN sum(CASE WHEN lr.kind != 'library' THEN r.video_count END)
+              ELSE sum(r.video_count) END AS n_videos,
+         CASE WHEN sum(lr.kind != 'library') > 0 THEN sum(CASE WHEN lr.kind != 'library' THEN r.total_size END)
+              ELSE sum(r.total_size) END AS bytes,
          max(r.last_seen) AS last_seen, min(r.first_seen) AS added,
          sum(r.status='present') AS n_present, sum(r.status!='present') AS n_unavailable,
          group_concat(DISTINCT lr.kind) AS root_kinds
