@@ -707,6 +707,7 @@ class OrganizePage(Page):
         lay.addWidget(self.summary)
         acts = QHBoxLayout()
         for t, f, kw in (("Approve safe (hardlink/reflink/symlink)", self.approve_safe, {}),
+                         ("Approve ALL…", self.approve_all, {}),
                          ("Approve selected", self.approve_sel, {}), ("Reject selected", self.reject_sel, {}),
                          ("Export manifest…", self.export_manifest, {}),
                          ("Apply approved…", self.apply, {"primary": True}),
@@ -866,6 +867,22 @@ class OrganizePage(Page):
         if self.plan_id:
             n = self.core.organizer().approve(self.plan_id, safe_only=True)
             self.status(f"approved {n} safe operations")
+            self.reload()
+
+    def approve_all(self):
+        if not self.plan_id:
+            return
+        rows = self.core.db.query("SELECT operation, count(*) n, sum(extra_bytes) b FROM plan_items WHERE plan_id=? "
+                                  "AND status='pending' AND conflict IS NULL GROUP BY 1", (self.plan_id,))
+        if not rows:
+            self.status("nothing left to approve")
+            return
+        total = sum(r["n"] for r in rows)
+        extra = sum(r["b"] or 0 for r in rows)
+        if confirm(self, "Approve all", f"Approve all {total} pending operations ("
+                   + ", ".join(f"{r['operation']} ×{r['n']}" for r in rows)
+                   + f")?\nAdditional disk space: {human(extra)}\n\nNothing happens until you apply."):
+            self.core.organizer().approve(self.plan_id)
             self.reload()
 
     def approve_sel(self):

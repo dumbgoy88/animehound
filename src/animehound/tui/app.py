@@ -70,7 +70,7 @@ HELP = """
 
 **Review**: `a` accept verdict · `n` not anime · `i` ignore · `c` change match · `e` exclusion rule for directory
 
-**Organize**: `n` new plan · `A` approve safe (hardlink/reflink/symlink) · `a` approve selected · `r` reject selected
+**Organize**: `n` new plan · `A` approve safe (hardlink/reflink/symlink, whole plan) · `Y` approve ALL incl. copies (asks) · `a` approve selected · `r` reject selected
 `ctrl+x` apply approved (asks to confirm) · `u` rollback this plan
 
 **Discover (rapid review)**: `enter`/`R` run · `y` accept · `n` reject · `w` watchlist · `s` skip · `h` hide franchise
@@ -858,6 +858,7 @@ class ReviewPane(ListPane):
 class OrganizePane(ListPane):
     BINDINGS = ListPane.BINDINGS + [
         Binding("n", "new_plan", "New plan"), Binding("A", "approve_safe", "Approve safe"),
+        Binding("Y", "approve_all", "Approve ALL"),
         Binding("a", "approve_sel", "Approve sel"), Binding("r", "reject_sel", "Reject"),
         Binding("ctrl+x", "apply", "Apply"), Binding("u", "rollback", "Rollback"),
     ]
@@ -977,11 +978,43 @@ class OrganizePane(ListPane):
             f"[dim]from[/dim] {it['source_path']}\n[dim]to  [/dim] {it['dest_path'] or '-'}"
             + (f"\n[yellow]{'; '.join(notes)}[/]" if notes else "") + "\n")
 
+    def _pending_unsafe(self) -> tuple[int, int, dict]:
+        db = self.app.core.db
+        rows = db.query("SELECT operation, count(*) n, sum(extra_bytes) b FROM plan_items WHERE plan_id=? AND "
+                        "status='pending' AND conflict IS NULL GROUP BY 1", (self.plan_id,))
+        ops = {r["operation"]: r["n"] for r in rows}
+        return sum(ops.values()), sum(r["b"] or 0 for r in rows), ops
+
     def action_approve_safe(self) -> None:
         if self.plan_id:
             n = self.app.core.organizer().approve(self.plan_id, safe_only=True)
-            self.app.notify(f"approved {n} safe operations")
+            left, extra, ops = self._pending_unsafe()
+            msg = f"approved {n} safe operations (hardlink/reflink/symlink) across the whole plan"
+            if left:
+                msg += (f"\n{left} still pending ({', '.join(f'{k} ×{v}' for k, v in ops.items())}, "
+                        f"+{human(extra)}): select them + a, or Y to approve everything")
+            self.app.notify(msg, timeout=8)
             self.reload()
+
+    def action_approve_all(self) -> None:
+        """Approve every pending, conflict-free item in the plan -- copies and moves included."""
+        if not self.plan_id:
+            return
+        left, extra, ops = self._pending_unsafe()
+        if not left:
+            self.app.notify("nothing left to approve")
+            return
+
+        def go(ok: bool | None) -> None:
+            if ok:
+                n = self.app.core.organizer().approve(self.plan_id)
+                self.app.notify(f"approved {n} operations")
+                self.reload()
+        self.app.push_screen(Confirm(
+            f"Approve ALL {left} pending operations in plan {self.plan_id}?\n\n"
+            + "\n".join(f"  {k}: {v}" for k, v in ops.items())
+            + f"\n\nAdditional disk space: {human(extra)}\n(Blocked items and conflicts stay excluded. "
+              "Nothing happens until you apply with ctrl+x.)"), go)
 
     def action_approve_sel(self) -> None:
         if self.plan_id:
