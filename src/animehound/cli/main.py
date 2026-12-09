@@ -593,6 +593,20 @@ def cmd_setup(app: App, a) -> int:
     return run_setup(app, con)
 
 
+def cmd_embed(app: App, a) -> int:
+    from ..ai import build_embeddings
+    if not app.settings.ai.enabled:
+        err.print("AI features are disabled. Enable them in settings (ai.enabled = true) and point ai.endpoint "
+                  "at an OpenAI-compatible server, e.g. Ollama: http://127.0.0.1:11434/v1")
+        return 1
+    with Progress(console=con) as p:
+        t = p.add_task("embedding", total=None)
+        n = build_embeddings(app, progress=lambda i, n: p.update(t, completed=i, total=n))
+    con.print(f"embedded {n} titles with {app.settings.ai.embedding_model}; the recommender now uses semantic "
+              "similarity automatically")
+    return 0
+
+
 def cmd_ai(app: App, a) -> int:
     from ..ai import AIClient, nl_query
     q = " ".join(a.query)
@@ -807,6 +821,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("play", help="play the next unwatched episode")
     s.add_argument("anime", type=int)
     s.set_defaults(fn=cmd_play)
+
+    s = sub.add_parser("embed", help="build text embeddings for semantic similarity (optional local AI)")
+    s.set_defaults(fn=cmd_embed)
 
     s = sub.add_parser("ask", help="natural-language discovery query (optional local AI)")
     s.add_argument("query", nargs="+")
