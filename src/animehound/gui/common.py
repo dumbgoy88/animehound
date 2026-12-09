@@ -54,6 +54,14 @@ def stylesheet(accent: str = PINK) -> str:
     """
 
 
+def pop_label(pct) -> str:
+    """popularity_percentile (1 = most popular) -> readable label."""
+    if pct is None:
+        return "unknown"
+    rest = round((1 - pct) * 100)
+    return f"top {max(1, rest)}% most popular" if pct >= 0.5 else f"more obscure than {rest}% of the catalog"
+
+
 def human(n) -> str:
     n = float(n or 0)
     for u in ("B", "KiB", "MiB", "GiB", "TiB"):

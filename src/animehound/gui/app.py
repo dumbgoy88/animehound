@@ -170,6 +170,11 @@ def main() -> int:
     app.setDesktopFileName("animehound")
     app.setStyle("Fusion")
     app.setStyleSheet(stylesheet(core.settings.gui_theme_accent or PINK))
+    from PySide6.QtGui import QPalette
+    pal = app.palette()
+    pal.setColor(QPalette.Link, QColor(core.settings.gui_theme_accent or PINK))
+    pal.setColor(QPalette.LinkVisited, QColor(LAV))
+    app.setPalette(pal)
     w = MainWindow(core)
     w.show()
     return app.exec()

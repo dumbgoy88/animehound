@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QMenu, QMessageBox, QProgressBar, QPushButton, QSpinBox, QSplitter, QStackedWidget,
                                QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .common import (LAV, MINT, MUTED, PEACH, PINK, DictTableModel, TableView, add_shortcut, button, confirm,
+from .common import (pop_label, LAV, MINT, MUTED, PEACH, PINK, DictTableModel, TableView, add_shortcut, button, confirm,
                      header, human, run_bg)
 
 STATUS_COLORS = {"anime": MINT, "probable": PEACH, "uncertain": "#f0d070", "non_anime": "#888899",
@@ -1002,8 +1002,8 @@ class RecommendPage(Page):
         pct = ex.get("popularity_percentile")
         self.detail.setHtml(
             f"<h2 style='color:{PINK}'>{r['title']}</h2><p>{r['format']} · {r['year'] or '?'} · {r.get('episodes') or '?'} eps"
-            f" · aggregate {r.get('agg_score') or '–'} · popularity: top {round((1 - (pct or 0)) * 100) if pct is not None else '?'}% "
-            f"most obscure</p><p><b>Match score {r['score']:.2f}</b> (heuristic) · metadata confidence "
+            f" · aggregate {r.get('agg_score') or '–'} · popularity: {pop_label(pct)}</p>"
+            f"<p><b>Match score {r['score']:.2f}</b> (heuristic) · metadata confidence "
             f"{ex.get('metadata_confidence')}</p><b>Why</b><ul>" + "".join(f"<li>{x}</li>" for x in ex.get("reasons", [])) +
             "</ul>" + ("<b style='color:#f0d070'>Possible mismatches</b><ul>" + "".join(f"<li>{x}</li>" for x in ex["mismatches"])
                        + "</ul>" if ex.get("mismatches") else "") +
