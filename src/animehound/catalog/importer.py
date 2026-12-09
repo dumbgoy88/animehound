@@ -239,7 +239,77 @@ def recompute_derived(db: Database) -> None:
         db.execute("UPDATE tags SET doc_freq = (SELECT count(DISTINCT anime_id) FROM anime_tags "
                    "WHERE anime_tags.tag_id = tags.id)")
         _compute_franchises(db)
+        compute_duplicates(db)
         _compute_popularity_rank(db)
+
+
+def compute_duplicates(db: Database) -> int:
+    """Mark thin duplicate catalog entries (``anime.duplicate_of``) and move any
+    local references (releases, ratings, tags, decisions) onto the canonical entry.
+
+    A pair is a duplicate when both share the same format, years within one,
+    compatible episode counts, and either two normalized titles or a main/English
+    title -- and the weaker entry is listed by at most 3 sources while the other
+    is listed by more.
+    """
+    from collections import Counter, defaultdict
+    meta = {r[0]: (r[1], r[2], r[3]) for r in db.query("SELECT id, format, year, episodes FROM anime")}
+    nsrc = Counter({r[0]: r[1] for r in db.query("SELECT anime_id, count(*) FROM anime_ids GROUP BY 1")})
+    mains: dict[int, set] = defaultdict(set)
+    groups: dict[str, set] = defaultdict(set)
+    for a, norm, kind in db.query("SELECT anime_id, norm, kind FROM anime_titles WHERE length(norm) >= 4"):
+        groups[norm].add(a)
+        if kind in ("main", "english"):
+            mains[a].add(norm)
+    shared: Counter = Counter()
+    via_main: set = set()
+    for norm, ids in groups.items():
+        if len(ids) < 2 or len(ids) > 12:
+            continue
+        ids = sorted(ids)
+        for i, a in enumerate(ids):
+            for b in ids[i + 1:]:
+                shared[(a, b)] += 1
+                if norm in mains[a] or norm in mains[b]:
+                    via_main.add((a, b))
+    dup: dict[int, int] = {}
+    best: dict[int, tuple] = {}
+    for (a, b), k in shared.items():
+        A, B = meta[a], meta[b]
+        if A[0] != B[0] or not (A[1] and B[1]) or abs(A[1] - B[1]) > 1:
+            continue
+        if A[2] and B[2] and A[2] != B[2]:
+            continue
+        if k < 2 and (a, b) not in via_main:
+            continue
+        na, nb = nsrc[a], nsrc[b]
+        if min(na, nb) > 3 or na == nb:
+            continue
+        weak, strong = (a, b) if na < nb else (b, a)
+        # best partner: same year first, then most shared titles, then most sources
+        rank = (A[1] == B[1], k + ((a, b) in via_main), nsrc[strong])
+        if weak not in best or rank > best[weak]:
+            best[weak] = rank
+            dup[weak] = strong
+
+    def canon(x: int) -> int:
+        seen = set()
+        while x in dup and x not in seen:
+            seen.add(x)
+            x = dup[x]
+        return x
+    pairs = [(canon(w), w) for w in dup if canon(w) != w]
+    with db.tx():
+        db.execute("UPDATE anime SET duplicate_of=NULL WHERE duplicate_of IS NOT NULL")
+        db.executemany("UPDATE anime SET duplicate_of=? WHERE id=?", pairs)
+        for c, w in pairs:
+            db.execute("UPDATE releases SET auto_anime_id=? WHERE auto_anime_id=?", (c, w))
+            db.execute("UPDATE releases SET user_anime_id=? WHERE user_anime_id=?", (c, w))
+            for t in ("user_anime", "rec_decisions", "watch_progress", "user_tags"):
+                db.execute(f"UPDATE OR IGNORE {t} SET anime_id=? WHERE anime_id=?", (c, w))
+                db.execute(f"DELETE FROM {t} WHERE anime_id=?", (w,))
+    db.kv_set("catalog.dedupe_version", 2)
+    return len(pairs)
 
 
 def _compute_franchises(db: Database) -> None:

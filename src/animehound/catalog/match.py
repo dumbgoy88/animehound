@@ -58,7 +58,8 @@ class TitleMatcher:
     def _meta(self, aid: int) -> dict:
         m = self._meta_cache.get(aid)
         if m is None:
-            r = self.db.one("SELECT id, title, year, format, episodes, popularity_rank FROM anime WHERE id=?", (aid,))
+            r = self.db.one("SELECT id, title, year, format, episodes, popularity_rank, duplicate_of FROM anime "
+                            "WHERE id=?", (aid,))
             m = dict(r) if r else {}
             self._meta_cache[aid] = m
         return m
@@ -117,6 +118,9 @@ class TitleMatcher:
                 if best < 0.55:
                     continue
                 meta = self._meta(aid)
+                if meta.get("duplicate_of"):  # thin duplicate -> report the canonical entry
+                    aid = meta["duplicate_of"]
+                    meta = self._meta(aid)
                 score, reasons = best - cand_penalty, [f"title '{best_t}' ~ '{cand}' ({best:.2f})"]
                 score, reasons = self._adjust(pr, meta, best_t, score, reasons)
                 prev = scored.get(aid)

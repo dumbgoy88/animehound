@@ -771,10 +771,10 @@ class WatchlistPage(Page):
 
     def open_mal(self, *_):
         row = self.table.current_row()
-        if row and row["mal"]:
-            webbrowser.open(f"https://myanimelist.net/anime/{quote(row['mal'], safe='')}")
-        elif row:
-            self.status("No MyAnimeList ID is available for this title.")
+        if row:
+            url = self.core.library.best_url(row["id"])
+            if url:
+                webbrowser.open(url)
 
 
 class RejectedPage(Page):

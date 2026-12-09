@@ -90,6 +90,18 @@ DECISION_TEXT = {
 }
 
 
+def _open_url(url: str) -> None:
+    """Open in the browser without the browser's output scribbling over the TUI."""
+    import shutil
+    import subprocess
+    exe = shutil.which("xdg-open")
+    if exe:
+        subprocess.Popen([exe, url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    else:
+        webbrowser.open(url)
+
+
 def _pop_label(pct) -> str:
     if pct is None:
         return "?"
@@ -1027,7 +1039,9 @@ class DiscoverPane(ListPane):
              if ex.get("mismatches") else "") +
             f"\n\n[b]Matching tags[/b]: {', '.join(ex.get('matching_tags', []))}"
             f"\n[b]Related in library[/b]: {', '.join(ex.get('related_library', [])) or '-'}"
-            f"\n[b]Signals[/b]: {sig}\n[b]Sources[/b]: {', '.join(ex.get('sources', []))}\n\n"
+            f"\n[b]Signals[/b]: {sig}\n[b]Sources[/b]: {', '.join(ex.get('sources', []))}"
+            f"\n[b]Pages[/b] (o opens the first): "
+            f"{', '.join(n for n, _ in self.app.core.library.external_links(i['anime_id'])) or 'title search'}\n\n"
             f"{(d.get('synopsis') or '')[:700]}\n\n[dim]tags: {', '.join(d.get('provider_tags', [])[:25])}[/dim]")
 
     def action_decide(self, status: str) -> None:
@@ -1060,12 +1074,11 @@ class DiscoverPane(ListPane):
         k = self.cursor_key()
         if not k:
             return
-        mal = self.app.core.db.scalar("SELECT provider_id FROM anime_ids WHERE anime_id=? AND provider='mal'", (int(k),))
-        url = f"https://myanimelist.net/anime/{mal}" if mal else None
+        links = self.app.core.library.external_links(int(k))
+        url = self.app.core.library.best_url(int(k))
         if url:
-            webbrowser.open(url)
-        else:
-            self.app.notify("no MyAnimeList id known", severity="warning")
+            _open_url(url)
+            self.app.notify(f"opened {links[0][0] if links else 'search'}: {url}")
 
 
 class DuplicatesPane(Vertical):

@@ -194,6 +194,8 @@ class Recommender:
 
         owned_m, watched_m = idmask(st["owned"]), idmask(st["watched"])
         drop("non-Japanese origin (policy)", ~self._origin_ok())
+        if F.duplicate is not None:
+            drop("duplicate catalog entry", F.duplicate)
         if not p.include_adult:
             drop("adult", F.adult)
         drop("unreleased", np.array([s == "UPCOMING" for s in F.status]))

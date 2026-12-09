@@ -38,6 +38,10 @@ class App:
         if msgs:
             logging.getLogger("animehound.recovery").warning("; ".join(msgs))
             db.kv_set("recovery.last_messages", msgs)
+        if (db.kv_get("catalog.dedupe_version") or 0) < 2 and db.scalar("SELECT count(*) FROM anime"):
+            from .catalog.importer import compute_duplicates
+            n = compute_duplicates(db)
+            logging.getLogger("animehound.catalog").info("marked %d thin duplicate catalog entries", n)
         return db
 
     @property

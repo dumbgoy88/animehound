@@ -142,3 +142,19 @@ def test_review_session_persists_and_undo(db, rated):
     undo_decision(db, r.run_id)
     assert not run_items(db, r.run_id, "watchlist")
     assert db.scalar("SELECT count(*) FROM rec_decisions WHERE anime_id=?", (a,)) == 0
+
+
+def test_thin_duplicates_are_merged(db, rated):
+    from animehound.catalog.importer import compute_duplicates
+    from animehound.catalog.normalize import norm_title
+    real = aid(db, "Mushishi")
+    dup = db.execute("INSERT INTO anime(title, format, year, episodes) VALUES ('Mushi-Shi', 'TV', 2005, 26)").lastrowid
+    for t, kind in (("Mushi-Shi", "main"), ("Mushishi", "synonym")):
+        db.execute("INSERT INTO anime_titles(anime_id, title, norm, kind) VALUES (?,?,?,?)", (dup, t, norm_title(t), kind))
+    db.execute("INSERT INTO anime_ids(anime_id, provider, provider_id) VALUES (?, 'ann', '99999')", (dup,))
+    assert compute_duplicates(db) >= 1
+    assert db.scalar("SELECT duplicate_of FROM anime WHERE id=?", (dup,)) == real
+    r = Recommender(db).run(RecParams(count=200, seed=1), save=False)
+    assert dup not in [i["anime_id"] for i in r.items]
+    links = dict(Library(db).external_links(dup))
+    assert "MyAnimeList" in links and "Anime News Network" in links

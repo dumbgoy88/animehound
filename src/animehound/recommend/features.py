@@ -64,6 +64,7 @@ class Features:
     adult: np.ndarray
     status: list[str | None]
     version: str
+    duplicate: np.ndarray = None   # thin duplicate of another catalog entry
 
     @property
     def n(self) -> int:
@@ -76,8 +77,9 @@ _lock = threading.Lock()
 
 def catalog_version(db: Database) -> str:
     r = db.one("SELECT count(*) n, max(updated_at) u, (SELECT count(*) FROM anime_tags) t, "
+               "(SELECT count(*) FROM anime WHERE duplicate_of IS NOT NULL) d, "
                "(SELECT count(*) FROM anime_recs) g, (SELECT count(*) FROM anime_staff) s FROM anime")
-    return f"{db.path}:{r['n']}:{r['u']}:{r['t']}:{r['g']}:{r['s']}"
+    return f"{db.path}:{r['n']}:{r['u']}:{r['t']}:{r['g']}:{r['s']}:{r['d']}"
 
 
 def load_features(db: Database, force: bool = False) -> Features:
@@ -93,7 +95,7 @@ def load_features(db: Database, force: bool = False) -> Features:
 
 def _build(db: Database, ver: str) -> Features:
     rows = db.query("SELECT id, title, year, format, episodes, duration_s, popularity_rank, score, franchise_id,"
-                    " origin_country, is_adult, status FROM anime ORDER BY id")
+                    " origin_country, is_adult, status, duplicate_of FROM anime ORDER BY id")
     n = len(rows)
     ids = np.array([r["id"] for r in rows], dtype=np.int64)
     index = {int(a): i for i, a in enumerate(ids)}
@@ -168,4 +170,5 @@ def _build(db: Database, ver: str) -> Features:
         duration=arr("duration_s"), pop_rank=arr("popularity_rank", 0.5), score=arr("score"),
         franchise=np.array([r["franchise_id"] or r["id"] for r in rows], dtype=np.int64),
         origin=[r["origin_country"] for r in rows], adult=np.array([bool(r["is_adult"]) for r in rows]),
-        status=[r["status"] for r in rows], version=ver)
+        status=[r["status"] for r in rows], version=ver,
+        duplicate=np.array([r["duplicate_of"] is not None for r in rows], dtype=bool))

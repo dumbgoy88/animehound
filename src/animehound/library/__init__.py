@@ -429,6 +429,38 @@ class Library:
     def delete_rule(self, rule_id: int) -> None:
         self.db.execute("DELETE FROM exclusion_rules WHERE id=?", (rule_id,))
 
+    # ------------------------------------------------------------ external pages
+    URL_TEMPLATES = [
+        ("mal", "MyAnimeList", "https://myanimelist.net/anime/{}"),
+        ("anilist", "AniList", "https://anilist.co/anime/{}"),
+        ("anidb", "AniDB", "https://anidb.net/anime/{}"),
+        ("kitsu", "Kitsu", "https://kitsu.app/anime/{}"),
+        ("ann", "Anime News Network", "https://www.animenewsnetwork.com/encyclopedia/anime.php?id={}"),
+        ("animeplanet", "Anime-Planet", "https://www.anime-planet.com/anime/{}"),
+        ("anisearch", "aniSearch", "https://www.anisearch.com/anime/{}"),
+        ("livechart", "LiveChart", "https://www.livechart.me/anime/{}"),
+        ("simkl", "Simkl", "https://simkl.com/anime/{}"),
+    ]
+
+    def external_links(self, anime_id: int) -> list[tuple[str, str]]:
+        """(site, url) for every known provider id, best first. Includes ids from
+        thin duplicate entries of the same work."""
+        ids: dict[str, str] = {}
+        for prov, pid in self.db.query(
+                "SELECT provider, provider_id FROM anime_ids WHERE anime_id=? OR anime_id IN "
+                "(SELECT id FROM anime WHERE duplicate_of=?) OR anime_id=(SELECT duplicate_of FROM anime WHERE id=?)",
+                (anime_id, anime_id, anime_id)):
+            ids.setdefault(prov, pid)
+        return [(name, tpl.format(ids[p])) for p, name, tpl in self.URL_TEMPLATES if p in ids]
+
+    def best_url(self, anime_id: int) -> str | None:
+        links = self.external_links(anime_id)
+        if links:
+            return links[0][1]
+        from urllib.parse import quote
+        title = self.db.scalar("SELECT title FROM anime WHERE id=?", (anime_id,))
+        return f"https://myanimelist.net/anime.php?q={quote(title)}" if title else None
+
     # ------------------------------------------------------------ catalog search
     def search_catalog(self, text: str, limit: int = 20) -> list[dict]:
         from ..catalog.match import TitleMatcher

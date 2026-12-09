@@ -477,13 +477,7 @@ class LibraryPage(Page):
         from ..library.collection import completeness
         c = completeness(self.core.db, r["id"])
         u = d["user"]
-        mal = next((i["provider_id"] for i in d["ids"] if i["provider"] == "mal"), None)
-        ani = next((i["provider_id"] for i in d["ids"] if i["provider"] == "anilist"), None)
-        links = []
-        if mal:
-            links.append(f"<a href='https://myanimelist.net/anime/{mal}'>MyAnimeList</a>")
-        if ani:
-            links.append(f"<a href='https://anilist.co/anime/{ani}'>AniList</a>")
+        links = [f"<a href='{u}'>{n}</a>" for n, u in self.core.library.external_links(r["id"])]
         from urllib.parse import quote
         for name, tpl in self.core.settings.external_links.items():
             links.append(f"<a href='{tpl.replace('{title_q}', quote(d['title']))}'>{name}</a>")
@@ -1098,7 +1092,8 @@ class RecommendPage(Page):
             f"<table><tr><th align=left>signal</th><th>value</th><th>weighted</th></tr>{sig}</table>"
             f"<p>{(d.get('synopsis') or '')[:1200]}</p>"
             f"<p style='color:{MUTED}'>{', '.join(d.get('provider_tags', [])[:30])}</p>" +
-            (f"<p><a href='https://myanimelist.net/anime/{mal}'>MyAnimeList</a></p>" if mal else ""))
+            "<p>" + " · ".join(f"<a href='{u}'>{n}</a>" for n, u in self.core.library.external_links(r["anime_id"]))
+            + "</p>")
 
     def decide(self, status: str):
         from ..recommend.engine import decide
@@ -1129,9 +1124,9 @@ class RecommendPage(Page):
     def open_page(self):
         r = self.table.current_row()
         if r:
-            mal = self.core.db.scalar("SELECT provider_id FROM anime_ids WHERE anime_id=? AND provider='mal'", (r["anime_id"],))
-            if mal:
-                webbrowser.open(f"https://myanimelist.net/anime/{mal}")
+            url = self.core.library.best_url(r["anime_id"])
+            if url:
+                webbrowser.open(url)
 
     def name_run(self):
         if not self.run_id:
