@@ -32,11 +32,18 @@ def run_setup(app, con: Console) -> int:
 
     # 1. source directories
     roots = []
+    con.print("[bold]Step 1 — directories to scan.[/bold] For each one, choose its kind:\n"
+              "  [cyan]torrent[/cyan]  downloads a torrent client may still seed → never moved/renamed; "
+              "organized with hardlinks (no extra space)\n"
+              "  [cyan]media[/cyan]    a plain video collection not used by a torrent client → moving is allowed "
+              "if you choose it\n"
+              "  [cyan]incoming[/cyan] a download inbox → like torrent, and the optional watcher checks it for new "
+              "downloads\n")
     while True:
-        p = _ask_dir(con, "Torrent / media directory to scan (empty to finish)")
+        p = _ask_dir(con, "Directory to scan (press Enter on an empty line when done)")
         if not p:
             break
-        kind = Prompt.ask("  kind", choices=["torrent", "media", "incoming"], default="torrent")
+        kind = Prompt.ask("  kind of directory (Enter = torrent)", choices=["torrent", "media", "incoming"], default="torrent")
         roots.append((p, kind))
     # 2. destination
     dest = _ask_dir(con, "Dedicated anime library directory (destination; empty to skip)",
