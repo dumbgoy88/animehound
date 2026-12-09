@@ -1,0 +1,6 @@
+[Unit]
+Description=Scan AnimeHound libraries
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/animehound scan --all --quiet

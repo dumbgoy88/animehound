@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=AnimeHound
+Comment=Manage and discover anime in your library
+Exec=animehound-gui
+Icon=animehound
+Categories=AudioVideo;Video;
+Terminal=false

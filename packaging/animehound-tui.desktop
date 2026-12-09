@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=AnimeHound (Terminal)
+Comment=Manage and discover anime in your library from a terminal
+Exec=animehound-tui
+Icon=animehound
+Categories=AudioVideo;Video;
+Terminal=true
