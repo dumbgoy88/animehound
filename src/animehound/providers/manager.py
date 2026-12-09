@@ -87,16 +87,24 @@ class ProviderManager:
             recompute_derived(self.db)
         return stats
 
-    def enrich_popularity_bulk(self, limit: int | None = None) -> dict:
+    def enrich_relevant(self, limit: int = 500, *, force: bool = False, progress=None, cancel=None) -> dict:
+        """Enrich only titles that matter to *this* user: the library, rated
+        titles and recent recommendation candidates (in that order).
+
+        AniList's terms forbid mass collection, so the catalog as a whole is
+        never crawled; popularity elsewhere uses the offline estimate.
+        """
         rows = self.db.query(
-            "SELECT id FROM anime WHERE popularity IS NULL AND EXISTS "
-            "(SELECT 1 FROM anime_ids WHERE anime_id=anime.id AND provider='anilist') ORDER BY id LIMIT ?",
-            (limit if limit is not None else -1,),
-        )
-        stats = self.enrich((row["id"] for row in rows), providers=("anilist",), force=True)
-        if not stats["ok"]:
-            recompute_derived(self.db)
-        return stats
+            "SELECT a FROM ("
+            " SELECT eff_anime_id a, 0 p FROM release_effective WHERE eff_anime_id IS NOT NULL"
+            " UNION SELECT anime_id, 1 FROM user_anime"
+            " UNION SELECT anime_id, 2 FROM rec_items WHERE run_id IN (SELECT id FROM rec_runs ORDER BY id DESC LIMIT 5)"
+            ") GROUP BY a ORDER BY min(p) LIMIT ?", (limit,))
+        return self.enrich([r[0] for r in rows], force=force, progress=progress, cancel=cancel)
+
+    # Backwards-compatible name; deliberately bounded (see enrich_relevant).
+    def enrich_popularity_bulk(self, limit: int | None = None) -> dict:
+        return self.enrich_relevant(limit or 500)
 
     def health(self) -> list[dict]:
         return [dict(row) for row in self.db.query("SELECT * FROM provider_health ORDER BY provider")]

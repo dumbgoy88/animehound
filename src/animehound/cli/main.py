@@ -391,9 +391,9 @@ def cmd_import(app: App, a) -> int:
 def cmd_enrich(app: App, a) -> int:
     from ..providers.manager import ProviderManager
     pm = ProviderManager(app.db, app.settings)
-    if a.popularity:
-        con.print("Fetching popularity for the catalog from AniList (rate limited; this can take a while)…")
-        con.print(pm.enrich_popularity_bulk(limit=a.limit))
+    if a.relevant:
+        con.print("Enriching your library, rated titles and recent recommendations (rate limited)…")
+        con.print(pm.enrich_relevant(limit=a.limit or 500, force=a.force))
         return 0
     ids = a.anime or [r[0] for r in app.db.query(
         "SELECT DISTINCT a FROM (SELECT eff_anime_id a FROM release_effective WHERE eff_anime_id IS NOT NULL "
@@ -659,7 +659,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("enrich", help="fetch metadata from online providers")
     s.add_argument("--anime", type=int, nargs="*")
-    s.add_argument("--popularity", action="store_true", help="bulk popularity for the whole catalog")
+    s.add_argument("--relevant", action="store_true",
+                   help="library + rated + recent recommendation candidates (never the whole catalog)")
     s.add_argument("--limit", type=int)
     s.add_argument("--force", action="store_true")
     s.set_defaults(fn=cmd_enrich)

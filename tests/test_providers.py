@@ -253,7 +253,8 @@ def test_manual_search_sends_normalized_titles_only(transport):
     assert variables == [{"s": "first"}]
 
 
-def test_bulk_prefers_missing_popularity_in_catalog_order(db, transport):
+def test_enrich_relevant_only_touches_user_titles(db, transport):
+    """Never crawls the whole catalog (AniList terms forbid mass collection)."""
     batches = []
 
     def respond(request):
@@ -263,16 +264,10 @@ def test_bulk_prefers_missing_popularity_in_catalog_order(db, transport):
             "data": {"Page": {"media": [{"id": number, "popularity": 123} for number in ids]}},
         })
 
-    db.execute("UPDATE anime SET popularity=99 WHERE id=1")
-    db.execute("INSERT INTO anime(id,title) VALUES(3,'No provider ID')")
-    db.execute("INSERT INTO anime_enrichment VALUES(2,'anilist',?,'ok')", (time.time(),))
+    db.execute("INSERT INTO user_anime(anime_id, rating) VALUES (2, 8)")
     manager = ProviderManager(db, Settings(), transport(respond))
-    assert manager.enrich_popularity_bulk(limit=1)["ok"] == 1
-    assert batches == [[22]]
-    assert [row["popularity"] for row in db.query("SELECT popularity FROM anime ORDER BY id")] == [99, 123, None]
-    assert all(
-        row["popularity_rank"] is not None for row in db.query("SELECT popularity_rank FROM anime")
-    )
+    assert manager.enrich_relevant(limit=10)["ok"] == 1
+    assert batches == [[22]]  # only the rated title, not anime 1
 
 
 def test_batch_size_and_cancellation(db, transport):
