@@ -488,8 +488,11 @@ class ReviewPage(Page):
             rows = lib.review_queue(states=(), classes=["ignored"])
         else:
             rows = lib.review_queue(states=())
+        row = self.table.currentIndex().row()
         self.model.set_rows(rows)
         self.table.autosize(380)
+        if rows and row >= 0:  # stay in place (next item) instead of jumping to the top
+            self.table.selectRow(min(row, self.table.proxy.rowCount() - 1))
         self.status(f"{len(rows)} releases")
 
     def ids(self):
