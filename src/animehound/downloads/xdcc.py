@@ -310,3 +310,4 @@ class XdccDownload:
             conn.close()
         self.progress("done", received, offer.size, dest)
         return dest
+from . import xdcc_engines as _engines  # noqa: E402,F401
