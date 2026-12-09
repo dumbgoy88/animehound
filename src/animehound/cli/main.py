@@ -606,6 +606,60 @@ def cmd_setup(app: App, a) -> int:
     return run_setup(app, con)
 
 
+def cmd_nyaa(app: App, a) -> int:
+    from ..downloads import Downloads
+    d = Downloads(app)
+    res = d.nyaa_search(" ".join(a.query))
+    if a.send is not None:
+        if not 1 <= a.send <= len(res):
+            err.print("no such result number")
+            return 1
+        r = res[a.send - 1]
+        if not confirm(f"Send to torrent client: {r.title} ({r.size_text})?", a.yes):
+            return 1
+        con.print(f"sent to {d.send_to_client(r)}")
+        return 0
+    t = Table("#", "title", "size", "S", "L", "date")
+    for i, r in enumerate(res[: a.limit], 1):
+        t.add_row(str(i), r.title, r.size_text, str(r.seeders), str(r.leechers),
+                  time.strftime("%Y-%m-%d", time.localtime(r.published)) if r.published else "",
+                  style="green" if r.trusted else None)
+    con.print(t)
+    con.print("send one to your torrent client with: animehound nyaa QUERY --send N")
+    return 0
+
+
+def cmd_xdcc(app: App, a) -> int:
+    from ..downloads import Downloads, human_size, xdcc
+    d = Downloads(app)
+    packs, errors = d.xdcc_search(" ".join(a.query))
+    for k, v in errors.items():
+        err.print(f"[yellow]{k}: {v}[/yellow]")
+    if a.get is not None:
+        if not 1 <= a.get <= len(packs):
+            err.print("no such result number")
+            return 1
+        p = packs[a.get - 1]
+        dest = d.xdcc_dir()
+        if not confirm(f"Download {p.name} from {p.bot} #{p.pack} on {p.network} into {dest}?", a.yes):
+            return 1
+        with Progress(TextColumn("{task.description}"), BarColumn(), TextColumn("{task.percentage:>5.1f}%"),
+                      console=con) as prog:
+            task = prog.add_task("connecting", total=p.size or None)
+
+            def upd(status, received, total, msg):
+                prog.update(task, completed=received, total=total or None, description=f"{status}: {msg[:50]}")
+            path = xdcc.XdccDownload(p, dest, nick=app.settings.downloads.irc_nick, progress=upd).run()
+        con.print(f"saved {path}")
+        return 0
+    t = Table("#", "file", "size", "bot", "pack", "network", "via")
+    for i, p in enumerate(packs[: a.limit], 1):
+        t.add_row(str(i), p.name, p.size_text or human_size(p.size), p.bot, f"#{p.pack}", p.network, p.source)
+    con.print(t)
+    con.print("download one with: animehound xdcc QUERY --get N")
+    return 0
+
+
 def cmd_logs(app: App, a) -> int:
     """Show (and optionally follow) the activity log."""
     path = app.paths.log_dir / "animehound.log"
@@ -889,6 +943,20 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("-e", "--episode", type=float, help="play this episode number")
     s.add_argument("--to-end", action="store_true", help="with --episode: queue the rest as a playlist")
     s.set_defaults(fn=cmd_play)
+
+    s = sub.add_parser("nyaa", help="search nyaa.si; --send N hands a result to your torrent client")
+    s.add_argument("query", nargs="+")
+    s.add_argument("--send", type=int)
+    s.add_argument("--limit", type=int, default=30)
+    s.add_argument("-y", "--yes", action="store_true")
+    s.set_defaults(fn=cmd_nyaa)
+
+    s = sub.add_parser("xdcc", help="search XDCC packs; --get N downloads one over IRC")
+    s.add_argument("query", nargs="+")
+    s.add_argument("--get", type=int)
+    s.add_argument("--limit", type=int, default=40)
+    s.add_argument("-y", "--yes", action="store_true")
+    s.set_defaults(fn=cmd_xdcc)
 
     s = sub.add_parser("logs", help="show / follow the activity log")
     s.add_argument("-f", "--follow", action="store_true", help="keep printing new lines (like tail -f)")

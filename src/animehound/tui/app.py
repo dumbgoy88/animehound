@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import webbrowser
 from typing import Iterable
 
@@ -74,7 +75,8 @@ HELP = """
 `ctrl+x` apply approved (asks to confirm) · `u` rollback this plan
 
 **Discover (rapid review)**: `enter`/`R` run · `y` accept · `n` reject · `w` watchlist · `s` skip · `h` hide franchise
-`m` more like this · `l` less like this · `x` not anime · `v` already watched · `o` open MyAnimeList page · `u` undo
+`m` more like this · `l` less like this · `x` not anime · `v` already watched · `o` open info page · `u` undo
+`D` download: search nyaa (→ your torrent client) or XDCC (ctrl+t switches) · `ctrl+d` downloads & progress
 
 Scores are heuristic match scores, not probabilities.
 """
@@ -336,6 +338,200 @@ class EpisodePicker(ModalScreen):
         self.dismiss(None)
 
 
+class GetScreen(ModalScreen):
+    """Find a release on nyaa (sent to the torrent client) or XDCC (downloaded here)."""
+    BINDINGS = [Binding("escape", "close", "Close"), Binding("ctrl+t", "toggle_source", "nyaa/XDCC"),
+                Binding("tab", "toggle_focus", show=False)]
+
+    def __init__(self, core: Core, anime_id: int | None, title: str, on_sent=None):
+        super().__init__()
+        self.core, self.anime_id, self.title_, self.on_sent = core, anime_id, title, on_sent
+        self.source = "nyaa"
+        self.results: list = []
+
+    def compose(self) -> ComposeResult:
+        from ..downloads import nyaa
+        with Vertical(classes="modal", id="get-modal"):
+            yield Static("", id="get-head")
+            yield Input(value=nyaa.default_query(self.title_), id="get-q")
+            yield PaneTable(cursor_type="row", zebra_stripes=True, id="get-table")
+            yield Static("", id="get-status")
+
+    def on_mount(self) -> None:
+        m = self.query_one("#get-modal")
+        m.styles.width = "95%"
+        m.styles.height = "90%"
+        self._head()
+        self.action_search()
+
+    def _head(self) -> None:
+        dl = self.core.settings.downloads
+        if self.source == "nyaa":
+            where = (f"→ sent to your torrent client ({(self.core.settings.torrent_clients or [None])[0].name if self.core.settings.torrent_clients else 'none configured!'})"
+                     f", category '{dl.category or '-'}'")
+        else:
+            from ..downloads import Downloads
+            where = f"→ downloaded over IRC into {Downloads(self.core).xdcc_dir() or '(no folder set)'}"
+        self.query_one("#get-head", Static).update(
+            f"[b {PINK}]{self.title_}[/]   source: [b]{'nyaa.si' if self.source == 'nyaa' else 'XDCC'}[/b] "
+            f"[dim](ctrl+t switches)[/dim]  {where}\n[dim]edit the search and press Enter · enter on a result "
+            f"to get it · esc close[/dim]")
+
+    def action_toggle_source(self) -> None:
+        self.source = "xdcc" if self.source == "nyaa" else "nyaa"
+        q = self.query_one("#get-q", Input)
+        if self.source == "xdcc":
+            q.value = q.value.replace(" 1080p", "").strip()
+        self._head()
+        self.action_search()
+
+    def action_toggle_focus(self) -> None:
+        t, q = self.query_one("#get-table"), self.query_one("#get-q", Input)
+        (q if t.has_focus else t).focus()
+
+    @on(Input.Submitted, "#get-q")
+    def _submitted(self) -> None:
+        self.action_search()
+
+    def action_search(self) -> None:
+        self.query_one("#get-status", Static).update("[dim]searching…[/dim]")
+        self._search(self.query_one("#get-q", Input).value.strip(), self.source)
+
+    @work(thread=True, exclusive=True, group="get-search")
+    def _search(self, query: str, source: str) -> None:
+        from ..downloads import Downloads
+        d = Downloads(self.core)
+        try:
+            if source == "nyaa":
+                res, errs = d.nyaa_search(query), {}
+            else:
+                res, errs = d.xdcc_search(query)
+                res.sort(key=lambda p: p.name.lower())
+        except Exception as e:  # network errors are shown, not raised
+            self.app.call_from_thread(self.query_one("#get-status", Static).update, f"[red]search failed: {e}[/]")
+            return
+        self.app.call_from_thread(self._show, res, errs, source)
+
+    def _show(self, res, errs, source) -> None:
+        from ..downloads import human_size
+        self.results = res
+        t = self.query_one("#get-table", DataTable)
+        t.clear(columns=True)
+        if source == "nyaa":
+            t.add_columns("title", "size", "S", "L", "done", "date", "")
+            for i, r in enumerate(res):
+                date = time.strftime("%Y-%m-%d", time.localtime(r.published)) if r.published else ""
+                t.add_row(Text(r.title[:110], style=MINT if r.trusted else ("#888888" if r.remake else "")),
+                          r.size_text, Text(str(r.seeders), style="green" if r.seeders else "red"), str(r.leechers),
+                          str(r.downloads), date, "trusted" if r.trusted else ("remake" if r.remake else ""), key=str(i))
+        else:
+            t.add_columns("file", "size", "bot", "pack", "network", "via")
+            for i, p in enumerate(res):
+                t.add_row(p.name[:100], p.size_text or human_size(p.size), p.bot, f"#{p.pack}", p.network,
+                          p.source, key=str(i))
+        err = "  ".join(f"[yellow]{k}: {v[:80]}[/]" for k, v in errs.items())
+        self.query_one("#get-status", Static).update(f"{len(res)} results  {err}")
+        if res:
+            t.focus()
+
+    @on(DataTable.RowSelected, "#get-table")
+    def _pick(self, e: DataTable.RowSelected) -> None:
+        i = int(e.row_key.value)
+        if i >= len(self.results):
+            return
+        r = self.results[i]
+        from ..downloads import Downloads, human_size
+        d = Downloads(self.core)
+        if self.source == "nyaa":
+            msg = (f"Send to your torrent client?\n\n{r.title}\n{r.size_text} · {r.seeders} seeders"
+                   f"\n\nsave to: {d.default_save_path() or '(client default)'}")
+        else:
+            msg = (f"Download over XDCC?\n\n{r.name}\n{r.size_text or human_size(r.size)} from bot {r.bot} "
+                   f"(pack #{r.pack}) on {r.network} {' '.join(r.channels)}\n\nsave to: {d.xdcc_dir()}\n"
+                   "Keep AnimeHound open until it finishes (progress: ctrl+d).")
+
+        def go(ok: bool | None) -> None:
+            if ok:
+                self._get(r)
+        self.app.push_screen(Confirm(msg), go)
+
+    def _get(self, r) -> None:
+        from ..downloads import Downloads
+        d = Downloads(self.core)
+        try:
+            if self.source == "nyaa":
+                client = d.send_to_client(r, self.anime_id)
+                self.app.notify(f"sent to {client}: {r.title[:80]}", title="Torrent added", timeout=6)
+            else:
+                app = self.app
+
+                def upd(did, status, received, total, message):
+                    if status in ("done", "failed", "cancelled", "queued"):
+                        sev = "error" if status == "failed" else "information"
+                        app.call_from_thread(app.notify, f"{status}: {message[:120]}", title=f"XDCC #{did}",
+                                             severity=sev, timeout=8)
+                did = d.start_xdcc(r, self.anime_id, on_update=upd)
+                self.app.notify(f"XDCC #{did} started: {r.name[:80]} (ctrl+d shows progress)", timeout=6)
+        except Exception as e:
+            self.app.notify(str(e), severity="error", timeout=10)
+            return
+        if self.on_sent:
+            self.on_sent()
+
+    def action_close(self) -> None:
+        self.dismiss(None)
+
+
+class DownloadsScreen(ModalScreen):
+    BINDINGS = [Binding("escape,q", "close", "Close"), Binding("c", "cancel_dl", "Cancel download")]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="modal", id="dl-modal"):
+            yield Static("[b]Downloads[/b]  [dim]c cancel selected XDCC · esc close · torrents continue in your "
+                         "client[/dim]")
+            yield DataTable(cursor_type="row", zebra_stripes=True, id="dl-table")
+
+    def on_mount(self) -> None:
+        m = self.query_one("#dl-modal")
+        m.styles.width = "95%"
+        t = self.query_one(DataTable)
+        t.add_columns("#", "via", "status", "progress", "title", "info")
+        self.refresh_rows()
+        self.set_interval(1.0, self.refresh_rows)
+        t.focus()
+
+    def refresh_rows(self) -> None:
+        from ..downloads import Downloads, human_size
+        t = self.query_one(DataTable)
+        cur = t.cursor_row
+        t.clear()
+        for r in Downloads(self.app.core).list(200):
+            pct = ""
+            if r["total"] and r["source"] == "xdcc":
+                frac = min(1.0, (r["received"] or 0) / r["total"])
+                bar = "█" * int(frac * 20) + "░" * (20 - int(frac * 20))
+                pct = f"{bar} {frac:5.1%} {human_size(r['received'])}/{human_size(r['total'])}"
+            elif r["source"] == "nyaa":
+                pct = "in torrent client"
+            color = {"done": MINT, "sent": MINT, "failed": "red", "cancelled": "#888888"}.get(r["status"], PEACH)
+            t.add_row(str(r["id"]), r["source"], Text(r["status"], style=color), pct, r["title"][:70],
+                      (r["message"] or r["path"] or "")[-60:], key=str(r["id"]))
+        if t.row_count:
+            t.move_cursor(row=min(cur, t.row_count - 1))
+
+    def action_cancel_dl(self) -> None:
+        from ..downloads import Downloads
+        t = self.query_one(DataTable)
+        if not t.row_count:
+            return
+        did = int(t.coordinate_to_cell_key(t.cursor_coordinate).row_key.value)
+        ok = Downloads(self.app.core).cancel(did)
+        self.app.notify("cancelling…" if ok else "not running in this session")
+
+    def action_close(self) -> None:
+        self.dismiss(None)
+
+
 class HelpScreen(ModalScreen):
     BINDINGS = [("escape,question_mark,q", "app.pop_screen", "Close")]
 
@@ -539,7 +735,7 @@ class LibraryPane(ListPane):
         Binding("p", "status('plan_to_watch')", "Plan"), Binding("d", "status('dropped')", "Drop"),
         Binding("t", "tag(1)", "Tag"), Binding("T", "tag(-1)", show=False), Binding("x", "exclude", show=False),
         Binding("slash", "search", "Search"), Binding("o", "open", "Folder"), Binding("P", "play", "Play next"),
-        Binding("e", "episodes", "Episodes"),
+        Binding("e", "episodes", "Episodes"), Binding("D", "get", "Download"),
         Binding("ctrl+r", "reload", show=False),
     ]
 
@@ -729,6 +925,13 @@ class LibraryPane(ListPane):
         if r:
             from ..library.media import open_folder
             open_folder(r["path"] if r["is_dir"] else os.path.dirname(r["path"]))
+
+    def action_get(self) -> None:
+        k = self.cursor_key()
+        if not k:
+            return
+        title = self.app.core.db.scalar("SELECT title FROM anime WHERE id=?", (int(k),)) or ""
+        self.app.push_screen(GetScreen(self.app.core, int(k), title))
 
     def action_episodes(self) -> None:
         k = self.cursor_key()
@@ -1081,6 +1284,7 @@ class DiscoverPane(ListPane):
         Binding("h", "decide('hide_franchise')", "Hide fr."), Binding("m", "decide('more_like')", "More"),
         Binding("l", "decide('less_like')", "Less"), Binding("x", "decide('non_anime')", show=False),
         Binding("v", "decide('watched')", "Seen"), Binding("o", "open", "Open"), Binding("u", "undo", "Undo"),
+        Binding("D", "get", "Download"),
     ]
     run_id: int | None = None
 
@@ -1209,6 +1413,20 @@ class DiscoverPane(ListPane):
         if len(keys) == 1:
             self.table.action_cursor_down()
 
+    def action_get(self) -> None:
+        k = self.cursor_key()
+        if not k:
+            return
+        aid = int(k)
+        title = self.items.get(k, {}).get("title") or ""
+
+        def sent():
+            from ..recommend.engine import decide
+            if self.items.get(k, {}).get("status") == "pending":
+                decide(self.app.core.db, self.run_id, aid, "accepted")
+            self.reload()
+        self.app.push_screen(GetScreen(self.app.core, aid, title, on_sent=sent))
+
     def action_undo(self) -> None:
         from ..recommend.engine import undo_decision
         r = undo_decision(self.app.core.db, self.run_id) if self.run_id else None
@@ -1284,7 +1502,7 @@ class AnimeHoundTUI(App):
         Binding("7", "tab('hist')", show=False), Binding("question_mark", "help", "Help"),
         *[Binding(f"f{i}", f"tab('{t}')", show=False) for i, t in
           enumerate(("dash", "lib", "review", "org", "disc", "dup", "hist"), 1)],
-        Binding("S", "scan", "Scan", show=False), Binding("C", "catalog", show=False), Binding("q", "quit", "Quit"),
+        Binding("S", "scan", "Scan", show=False), Binding("ctrl+d", "downloads", "Downloads"), Binding("C", "catalog", show=False), Binding("q", "quit", "Quit"),
     ]
 
     def __init__(self, core: Core | None = None):
@@ -1366,6 +1584,9 @@ class AnimeHoundTUI(App):
                 if hasattr(p, "reload") and cls in (LibraryPane, ReviewPane):
                     p.reload()
         self._focus_tab(pid)
+
+    def action_downloads(self) -> None:
+        self.push_screen(DownloadsScreen())
 
     def action_help(self) -> None:
         self.push_screen(HelpScreen())
