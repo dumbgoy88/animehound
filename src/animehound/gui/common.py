@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import traceback
+from functools import cached_property
 from typing import Any, Callable
 
 from PySide6.QtCore import (QAbstractTableModel, QModelIndex, QObject, QRunnable, QSize, QSortFilterProxyModel,
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLab
                                QMessageBox, QPushButton, QTableView, QToolButton, QVBoxLayout, QWidget)
 
 from ..core import App as Core
+from ..db import Database
 
 PINK, MINT, LAV, PEACH, SKY = "#f4a7c3", "#a8e6cf", "#c3b1e1", "#ffd3b6", "#a7c7f4"
 BG, BG2, BG3, FG, MUTED = "#1b1b24", "#23232f", "#2c2c3b", "#e8e6f0", "#8a8aa0"
@@ -71,40 +73,61 @@ class _Signals(QObject):
     progress = Signal(int, int, str)
 
 
+class _WorkerCore(Core):
+    def __init__(self, paths, db_path):
+        super().__init__(paths=paths)
+        self.db_path = db_path
+
+    @cached_property
+    def db(self) -> Database:
+        # Crash recovery belongs to app startup. A worker may be opening a
+        # connection while a different worker is still applying a live plan.
+        return Database(self.db_path)
+
+
 class Worker(QRunnable):
     """Run ``fn(core, progress)`` in the thread pool with a private Core/DB."""
 
-    def __init__(self, paths, fn: Callable, on_done: Callable | None = None, on_error: Callable | None = None,
-                 on_progress: Callable | None = None):
+    def __init__(self, paths, db_path, fn: Callable, signals: _Signals):
         super().__init__()
-        self.paths, self.fn = paths, fn
-        self.signals = _Signals()
-        if on_done:
-            self.signals.done.connect(on_done)
-        if on_error:
-            self.signals.error.connect(on_error)
-        if on_progress:
-            self.signals.progress.connect(on_progress)
-        self.cancelled = False
+        self.paths, self.db_path, self.fn = paths, db_path, fn
+        self.signals = signals
 
     def run(self) -> None:
-        core = Core(paths=self.paths)
+        core = _WorkerCore(self.paths, self.db_path)
         try:
-            res = self.fn(core, lambda i, n, msg="": self.signals.progress.emit(int(i), int(n or 0), str(msg)))
-            self.signals.done.emit(res)
+            try:
+                res = self.fn(core, lambda i, n, msg="": self.signals.progress.emit(int(i), int(n or 0), str(msg)))
+            finally:
+                db = core.__dict__.get("db")
+                if db is not None:
+                    db.close()
         except Exception as e:  # noqa: BLE001 - surfaced to the UI
             traceback.print_exc()
             self.signals.error.emit(f"{type(e).__name__}: {e}")
-        finally:
-            try:
-                core.db.close()
-            except Exception:
-                pass
+        else:
+            self.signals.done.emit(res)
 
 
-def run_bg(widget: QWidget, fn, on_done=None, on_progress=None) -> Worker:
-    w = Worker(widget.window().core.paths, fn, on_done,
-               lambda msg: QMessageBox.warning(widget, "AnimeHound", msg), on_progress)
+def run_bg(widget: QWidget, fn, on_done=None, on_progress=None, *, on_error=None) -> Worker:
+    def error(msg):
+        if on_error:
+            on_error(msg)
+        QMessageBox.warning(widget, "AnimeHound", msg)
+
+    core = widget.window().core
+    db = core.__dict__.get("db")
+    # Keep the signal sender alive until the GUI has received queued callbacks,
+    # even if the thread pool has already deleted the completed runnable.
+    signals = _Signals(widget)
+    if on_done:
+        signals.done.connect(on_done, Qt.QueuedConnection)
+    if on_progress:
+        signals.progress.connect(on_progress, Qt.QueuedConnection)
+    signals.error.connect(error, Qt.QueuedConnection)
+    signals.done.connect(signals.deleteLater, Qt.QueuedConnection)
+    signals.error.connect(signals.deleteLater, Qt.QueuedConnection)
+    w = Worker(core.paths, db.path if db is not None else core.paths.db_file, fn, signals)
     QThreadPool.globalInstance().start(w)
     return w
 
@@ -251,7 +274,7 @@ def button(text: str, fn: Callable, primary: bool = False, danger: bool = False,
         b.setObjectName("danger")
     if tip:
         b.setToolTip(tip)
-    b.clicked.connect(fn)
+    b.clicked.connect(lambda: fn())
     return b
 
 
