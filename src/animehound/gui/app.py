@@ -10,7 +10,8 @@ from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QListWidget, Q
                                QMessageBox, QStackedWidget, QWidget)
 
 from ..core import App as Core, setup_logging
-from .common import BG2, LAV, PINK, Artwork, stylesheet
+from .common import BG2, LAV, PINK, Artwork, button, stylesheet
+from .downloads import DownloadsDialog
 
 # 16x16 pixel-art shiba (palette indices) -- the optional mascot.
 _MASCOT = [
@@ -96,6 +97,11 @@ class MainWindow(QMainWindow):
             a.setShortcut(QKeySequence(f"Ctrl+{i + 1}"))
             a.triggered.connect(lambda _=False, i=i: self.nav.setCurrentRow(i))
             self.addAction(a)
+        downloads = QAction(self)
+        downloads.setShortcut(QKeySequence("Ctrl+D"))
+        downloads.triggered.connect(self.open_downloads)
+        self.addAction(downloads)
+        self.statusBar().addPermanentWidget(button("Downloads", self.open_downloads, tip="Downloads (Ctrl+D)"))
         if core.settings.show_mascot:
             m = QLabel()
             m.setPixmap(mascot_pixmap(22))
@@ -107,6 +113,9 @@ class MainWindow(QMainWindow):
 
     def mascot_pixmap(self, size: int) -> QPixmap:
         return mascot_pixmap(size)
+
+    def open_downloads(self) -> None:
+        DownloadsDialog(self, self.core).exec()
 
     def page(self, i: int):
         if self.pages[i] is None:
