@@ -52,8 +52,12 @@ class QBittorrentClient(TorrentClient):
             "username": self.cfg.username or "admin",
             "password": self.password or "",
         })
-        if not response.is_success or response.text.strip() != "Ok.":
-            raise TorrentClientError(f"qBittorrent login failed (HTTP {response.status_code})")
+        # qBittorrent < 5.2 answers 200 "Ok." / 200 "Fails."; newer versions answer an
+        # empty 204 on success and 401/403 on bad credentials.
+        body = response.text.strip()
+        if not response.is_success or body.lower().startswith("fails") or (response.status_code == 200 and body != "Ok."):
+            detail = "wrong username/password" if body.lower().startswith("fails") or response.status_code in (401, 403) else body[:80]
+            raise TorrentClientError(f"qBittorrent login failed (HTTP {response.status_code}{': ' + detail if detail else ''})")
         self._logged_in = True
 
     def _request(self, method: str, endpoint: str, *, allow_missing: bool = False,

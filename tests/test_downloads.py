@@ -163,3 +163,30 @@ def test_nibl_search_parsing():
     with httpx.Client(transport=httpx.MockTransport(handler)) as c:
         packs, errors = xdcc.search("frieren", engines=["nibl"], http=c)
     assert not errors and packs[0].bot == "Gattsu" and packs[0].pack == 14670 and packs[0].network == "irc.rizon.net"
+
+
+@pytest.mark.parametrize("login", [(200, "Ok."), (204, "")])
+def test_qbittorrent_login_old_and_new_api(login):
+    """qBittorrent >= 5.2 answers a successful login with an empty 204."""
+    calls = []
+
+    def handler(req: httpx.Request):
+        calls.append(req.url.path)
+        if req.url.path.endswith("/auth/login"):
+            return httpx.Response(login[0], text=login[1])
+        return httpx.Response(200 if login[0] == 200 else 204, text="Ok." if login[0] == 200 else "")
+    cfg = TorrentClientConfig(name="qb", kind="qbittorrent", url="http://qb.local", username="admin")
+    cl = QBittorrentClient(cfg, "pw", httpx.Client(transport=httpx.MockTransport(handler), base_url="http://qb.local"))
+    cl.add_torrent("magnet:?xt=urn:btih:abc")
+    assert calls[0].endswith("/auth/login") and calls[-1].endswith("/torrents/add")
+
+
+def test_qbittorrent_bad_password():
+    from animehound.torrents.base import TorrentClientError
+
+    def handler(req):
+        return httpx.Response(200, text="Fails.")
+    cfg = TorrentClientConfig(name="qb", kind="qbittorrent", url="http://qb.local", username="admin")
+    cl = QBittorrentClient(cfg, "pw", httpx.Client(transport=httpx.MockTransport(handler)))
+    with pytest.raises(TorrentClientError, match="wrong username/password"):
+        cl.add_torrent("magnet:?xt=urn:btih:abc")
