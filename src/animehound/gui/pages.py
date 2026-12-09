@@ -21,6 +21,22 @@ STATUS_COLORS = {"anime": MINT, "probable": PEACH, "uncertain": "#f0d070", "non_
                  "rejected": "#777788", "skipped": "#777788", "accepted": MINT, "watchlist": LAV}
 
 
+RATING_COLORS = {1: "#e06c75", 2: "#e06c75", 3: "#e5866b", 4: "#e5a06b", 5: "#e5c07b", 6: "#d7d27a",
+                 7: "#b5d67a", 8: "#98c379", 9: "#7fd6b5", 10: "#f4a7c3"}
+
+
+def rating_stars(v) -> str:
+    """7 -> '★★★½☆  7' (five stars, halves for odd scores)."""
+    if v is None:
+        return ""
+    n = max(0, min(10, round(float(v))))
+    return "★" * (n // 2) + ("½" if n % 2 else "") + "☆" * (5 - n // 2 - n % 2) + f"  {float(v):g}"
+
+
+def rating_color(v):
+    return None if v is None else RATING_COLORS.get(max(1, min(10, round(float(v)))))
+
+
 class Page(QWidget):
     title = "Page"
 
@@ -295,9 +311,11 @@ class LibraryPage(Page):
         self.model = DictTableModel([
             ("title", "Title"), ("year", "Year"), ("format", "Format"), ("episodes", "Eps"),
             ("status", "Status"), ("favorite", "★", lambda v, r: "★" if v else ""),
-            ("rating", "Rating", lambda v, r: "" if v is None else f"{v:g}"), ("tags", "Tags"),
+            ("rating", "Rating", lambda v, r: rating_stars(v)), ("tags", "Tags"),
             ("n_releases", "Releases"), ("bytes", "Size", lambda v, r: human(v) if v else "")])
         self.model.icon_fn = lambda r: self._icon(r, QSize(28, 40))
+        self.model.color_fn = lambda r, k: rating_color(r.get("rating")) if k == "rating" else (
+            PEACH if k == "favorite" else None)
         self.table = TableView(self.model)
         self.table.setIconSize(QSize(28, 40))
         self.table.verticalHeader().setDefaultSectionSize(44)
@@ -375,8 +393,9 @@ class LibraryPage(Page):
         ids = self.ids()
         if ids:
             self.core.library.set_rating(ids, v)
-            self.status(f"rated {len(ids)} → {v}")
+            self.status(f"{rating_stars(v) if v is not None else 'rating cleared'}   — {len(ids)} anime")
             self.reload()
+            self.show_details()
 
     def rate_dialog(self) -> None:
         v, ok = QInputDialog.getDouble(self, "Rate", "Rating (0–10):", 8, 0, 10, 1)
@@ -486,7 +505,8 @@ class LibraryPage(Page):
                 f"<div style='color:{MUTED}'>{d.get('title_english') or ''} {d.get('title_japanese') or ''}</div>",
                 f"<p>{d['format']} · {d['year'] or '?'} · {d['episodes'] or '?'} eps · aggregate {d['score'] or '–'}"
                 f" · studios: {', '.join(d['studios']) or '–'}</p>",
-                f"<p>Your rating <b>{u.get('rating') if u.get('rating') is not None else '–'}</b> · status "
+                f"<p>Your rating <b style='color:{rating_color(u.get('rating')) or MUTED};font-size:14pt'>"
+                f"{rating_stars(u.get('rating')) or 'not rated (press 1–9, 0 = 10)'}</b> · status "
                 f"<b>{u.get('status') or '–'}</b>{' · ★' if u.get('favorite') else ''}</p>",
                 f"<p><b>Personal tags</b>: " + (", ".join(("−" if t['polarity'] < 0 else "") + t['name'] +
                                                          ("<i>(suggested)</i>" if not t['confirmed'] else "")

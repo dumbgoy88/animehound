@@ -40,6 +40,7 @@ DataTable {{ height: 1fr; }}
 DataTable > .datatable--cursor {{ background: #3b3150; }}
 #detail {{ width: 46%; border-left: tall {LAV}; padding: 0 1; }}
 .cover {{ width: 24; height: 16; margin: 0 1 1 0; }}
+#rate-banner {{ height: 1; padding: 0 1; background: #2c2438; }}
 #side {{ width: 46%; border-left: tall {LAV}; padding: 0 1; }}
 #detail:focus, #side:focus {{ border-left: tall {PINK}; background: #20202c; }}
 .bar {{ height: auto; padding: 0 1; }}
@@ -90,6 +91,34 @@ DECISION_TEXT = {
     "less_like": "➖ noted: titles like this get pushed down next run",
     "non_anime": "marked as not anime; excluded from recommendations",
 }
+
+
+RATING_COLORS = {1: "#e06c75", 2: "#e06c75", 3: "#e5866b", 4: "#e5a06b", 5: "#e5c07b", 6: "#d7d27a",
+                 7: "#b5d67a", 8: "#98c379", 9: "#7fd6b5", 10: "#f4a7c3"}
+
+
+def rating_meter(v, number: bool = True) -> Text:
+    """10-step meter like ████████░░ 8, coloured from red (1) to pink (10)."""
+    if v is None:
+        return Text("")
+    n = max(0, min(10, round(float(v))))
+    t = Text("█" * n, style=RATING_COLORS.get(n, ""))
+    t.append("░" * (10 - n), style="#4a4a5c")
+    if number:
+        t.append(f" {float(v):g}", style=f"bold {RATING_COLORS.get(n, '')}")
+    return t
+
+
+def rating_compact(v) -> Text:
+    """5-cell meter (half blocks for odd values) + number, for table columns."""
+    if v is None:
+        return Text("")
+    n = max(0, min(10, round(float(v))))
+    col = RATING_COLORS.get(n, "")
+    t = Text("█" * (n // 2) + ("▌" if n % 2 else ""), style=col)
+    t.append("░" * (5 - n // 2 - n % 2), style="#4a4a5c")
+    t.append(f"{float(v):>3g}", style=f"bold {col}")
+    return t
 
 
 def _open_url(url: str) -> None:
@@ -515,6 +544,7 @@ class LibraryPane(ListPane):
     ]
 
     def compose(self) -> ComposeResult:
+        yield Static("", id="rate-banner")
         with Horizontal(classes="bar"):
             yield Input(placeholder="fuzzy search (/)", id="lib-search")
             yield Select([("all", "all"), ("unwatched", "unwatched"), ("completed", "completed"),
@@ -528,6 +558,7 @@ class LibraryPane(ListPane):
 
     def on_mount(self) -> None:
         self.table.add_columns("title", "year", "fmt", "eps", "status", "★", "rating", "tags")
+        self.query_one("#rate-banner").display = False
         self.reload()
 
     def reload(self) -> None:
@@ -550,9 +581,10 @@ class LibraryPane(ListPane):
         t.clear()
         for r in rows:
             k = str(r["id"])
-            t.add_row(Text(("● " if k in self.selected else "") + r["title"], style=PINK if k in self.selected else ""),
+            title = r["title"] if len(r["title"]) <= 40 else r["title"][:39] + "…"
+            t.add_row(Text(("● " if k in self.selected else "") + title, style=PINK if k in self.selected else ""),
                       str(r["year"] or ""), r["format"] or "", str(r["episodes"] or ""), r["status"] or "",
-                      "★" if r["favorite"] else "", f"{r['rating']:g}" if r["rating"] is not None else "",
+                      Text("★", style=PEACH) if r["favorite"] else "", rating_compact(r["rating"]),
                       tags.get(r["id"], ""), key=k)
         if cur:
             try:
@@ -584,9 +616,12 @@ class LibraryPane(ListPane):
         show_cover(self, "lib-cover", d["id"])
         u = d["user"]
         md = [f"[b {PINK}]{d['title']}[/]", f"{d.get('title_english') or ''}  {d.get('title_japanese') or ''}",
-              f"{d['format']} · {d['year'] or '?'} · {d['episodes'] or '?'} eps · score {d['score'] or '-'}",
+              f"{d['format']} · {d['year'] or '?'} · {d['episodes'] or '?'} eps · score "
+              f"{format(d['score'], '.1f') if d['score'] else '-'}",
               f"studios: {', '.join(d['studios']) or '-'}",
-              f"your rating: {u.get('rating', '-')} · status: {u.get('status') or '-'} · fav: {'yes' if u.get('favorite') else 'no'}",
+              Text.assemble("your rating: ", rating_meter(u.get("rating")) if u.get("rating") is not None
+                            else Text("not rated — press r then 1-9/0", style="dim")).markup,
+              f"status: {u.get('status') or '-'} · favourite: {'★ yes' if u.get('favorite') else 'no'}",
               "", "[b]personal tags[/b]: " + (", ".join(("-" if t['polarity'] < 0 else "") + t["name"] +
                                                         ("?" if not t["confirmed"] else "") for t in d["personal_tags"]) or "-"),
               "[b]provider tags[/b]: " + ", ".join(d["provider_tags"][:20]), ""]
@@ -617,12 +652,17 @@ class LibraryPane(ListPane):
         if not n:
             return
         self._rating_pending = True
-        self.app.notify(f"Rate {n} anime: press 1-9, 0 = 10, - to clear, esc to cancel", timeout=4)
+        banner = self.query_one("#rate-banner", Static)
+        banner.update(Text.assemble((" ★ RATING ", "bold reverse #f4a7c3"),
+                                    f"  {n} anime — press 1-9 (0 = 10) · - clears · esc cancels   ",
+                                    *[rating_meter(i, number=False) + Text(f" {i}  ") for i in (3, 6, 8, 10)]))
+        banner.display = True
 
     def on_key(self, event) -> None:
         if not self._rating_pending:
             return
         self._rating_pending = False
+        self.query_one("#rate-banner").display = False
         event.prevent_default()
         event.stop()
         if event.character and event.character.isdigit():
@@ -636,7 +676,10 @@ class LibraryPane(ListPane):
     def action_rate(self, v: int) -> None:
         ids = self._ids()
         self.app.core.library.set_rating(ids, None if v < 0 else float(v))
-        self.app.notify(f"rated {len(ids)} → {v if v >= 0 else 'cleared'}")
+        names = [self.app.core.db.scalar("SELECT title FROM anime WHERE id=?", (i,)) for i in ids[:3]]
+        label = ", ".join(n for n in names if n) + (f" +{len(ids) - 3} more" if len(ids) > 3 else "")
+        msg = Text.assemble(rating_meter(v) if v >= 0 else Text("rating cleared", style="dim"), "  ", label)
+        self.app.notify(msg.markup, title="Rated" if v >= 0 else "Cleared", timeout=3)
         self.after_bulk()
         self.reload()
 
