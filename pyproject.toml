@@ -13,6 +13,7 @@ dependencies = [
     "rapidfuzz>=3.14.7",
     "scipy>=1.18.1",
     "textual>=8.2.8",
+    "textual-image[textual]>=0.14.4",
     "tomli-w>=1.2.0",
 ]
 

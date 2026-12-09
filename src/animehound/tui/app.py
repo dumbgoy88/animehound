@@ -23,6 +23,11 @@ from textual.widgets import (Button, DataTable, Footer, Header, Input, Label, Ma
 
 from ..core import App as Core
 
+try:  # optional terminal graphics (Kitty TGP / Sixel / unicode half-cells fallback)
+    from textual_image.widget import Image as CoverImage
+except Exception:  # pragma: no cover - optional dependency
+    CoverImage = None
+
 PINK, MINT, LAV, PEACH = "#f4a7c3", "#a8e6cf", "#c3b1e1", "#ffd3b6"
 MASCOT = "  ∩＿∩\n (･ω･ ) woof\n ┃  ┃🦴"
 
@@ -31,6 +36,7 @@ Screen {{ background: #1b1b24; }}
 DataTable {{ height: 1fr; }}
 DataTable > .datatable--cursor {{ background: #3b3150; }}
 #detail {{ width: 46%; border-left: tall {LAV}; padding: 0 1; }}
+.cover {{ width: 24; height: 16; margin: 0 1 1 0; }}
 #side {{ width: 46%; border-left: tall {LAV}; padding: 0 1; }}
 .bar {{ height: auto; padding: 0 1; }}
 .bar Input {{ width: 1fr; }}
@@ -64,6 +70,13 @@ HELP = """
 
 Scores are heuristic match scores, not probabilities.
 """
+
+
+def _pop_label(pct) -> str:
+    if pct is None:
+        return "?"
+    rest = round((1 - pct) * 100)
+    return f"top {max(1, rest)}% most popular" if pct >= 0.5 else f"more obscure than {rest}% of the catalog"
 
 
 def human(n) -> str:
@@ -255,6 +268,40 @@ class ListPane(Vertical):
         self.action_clear_sel()
 
 
+# ---------------------------------------------------------------- covers
+
+def cover_widget(id_: str):
+    if CoverImage is None:
+        return Static("", id=id_)
+    w = CoverImage(id=id_, classes="cover")
+    return w
+
+
+def show_cover(pane, widget_id: str, anime_id: int) -> None:
+    """Load cover art in a worker thread, then display it (Kitty graphics when available)."""
+    core = pane.app.core
+    if CoverImage is None or core.settings.tui_covers == "off":
+        return
+    url = core.db.scalar("SELECT coalesce(picture_url, thumbnail_url) FROM anime WHERE id=?", (anime_id,))
+    pane._cover_target = anime_id
+
+    def job():
+        from ..library.artwork import cached_cover
+        path = cached_cover(core.paths.artwork_cache, url, fetch=core.settings.fetch_artwork)
+
+        def apply():
+            if getattr(pane, "_cover_target", None) != anime_id:
+                return
+            try:
+                w = pane.query_one(f"#{widget_id}")
+                w.image = path
+                w.display = bool(path)
+            except Exception:
+                pass
+        pane.app.call_from_thread(apply)
+    pane.app.run_worker(job, thread=True, group=f"cover-{widget_id}", exclusive=True)
+
+
 # ---------------------------------------------------------------- panes
 
 class Dashboard(VerticalScroll):
@@ -299,7 +346,7 @@ class LibraryPane(ListPane):
                          value="title", id="lib-sort", allow_blank=False)
         with Horizontal():
             yield DataTable(cursor_type="row", zebra_stripes=True)
-            yield VerticalScroll(Static("", id="lib-detail"), id="detail")
+            yield VerticalScroll(cover_widget("lib-cover"), Static("", id="lib-detail"), id="detail")
 
     def on_mount(self) -> None:
         self.table.add_columns("title", "year", "fmt", "eps", "status", "★", "rating", "tags")
@@ -356,6 +403,7 @@ class LibraryPane(ListPane):
         d = self.app.core.library.details(int(e.row_key.value))
         if not d:
             return
+        show_cover(self, "lib-cover", d["id"])
         u = d["user"]
         md = [f"[b {PINK}]{d['title']}[/]", f"{d.get('title_english') or ''}  {d.get('title_japanese') or ''}",
               f"{d['format']} · {d['year'] or '?'} · {d['episodes'] or '?'} eps · score {d['score'] or '-'}",
@@ -719,7 +767,7 @@ class DiscoverPane(ListPane):
             yield Input(placeholder="mood tags / decades / seed ids (e.g. surreal, cozy | 1990 | 123)", id="rc-extra")
         with Horizontal():
             yield DataTable(cursor_type="row", zebra_stripes=True)
-            yield VerticalScroll(Static("", id="rc-detail"), id="detail")
+            yield VerticalScroll(cover_widget("rc-cover"), Static("", id="rc-detail"), id="detail")
 
     def on_mount(self) -> None:
         self.table.add_columns("#", "title", "year", "fmt", "match", "status")
@@ -785,12 +833,13 @@ class DiscoverPane(ListPane):
         if not i:
             return
         ex = i["explanation"]
+        show_cover(self, "rc-cover", i["anime_id"])
         sig = "  ".join(f"{k}={v:.2f}" for k, v in ex.get("signals", {}).items() if v)
         d = self.app.core.library.details(i["anime_id"])
         self.query_one("#rc-detail", Static).update(
             f"[b {PINK}]{i['title']}[/] ({i['year'] or '?'}, {i['format']}, {i.get('episodes') or '?'} eps)\n"
             f"match score {i['score']:.2f} · metadata confidence {ex.get('metadata_confidence')}"
-            f" · popularity percentile {ex.get('popularity_percentile')}\n\n[b]Why[/b]\n" +
+            f" · popularity: {_pop_label(ex.get('popularity_percentile'))}\n\n[b]Why[/b]\n" +
             "\n".join(f"  • {r}" for r in ex.get("reasons", [])) +
             ("\n\n[b yellow]Possible mismatches[/]\n" + "\n".join(f"  • {m}" for m in ex["mismatches"])
              if ex.get("mismatches") else "") +

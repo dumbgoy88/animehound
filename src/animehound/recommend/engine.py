@@ -619,7 +619,7 @@ class Recommender:
             reasons.append("Matches your overall tag profile" if signals["tag_affinity"] > 0.5
                            else "Picked for variety from your relevant pool")
         # mismatches
-        if m.neg_vec.any():
+        if m.neg_vec.any() and signals["negative"] >= 0.25:
             bad = [(F.tag_names[c], v * m.neg_vec[c]) for c, v in zip(row.indices, row.data) if m.neg_vec[c] > 0.05]
             bad.sort(key=lambda t: -t[1])
             if bad:
