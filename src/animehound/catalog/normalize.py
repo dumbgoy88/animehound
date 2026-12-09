@@ -9,7 +9,6 @@ _PUNCT = re.compile(r"[\s\W_]+", re.UNICODE)
 _ROMAJI_FOLDS = [
     (re.compile(r"ou"), "o"), (re.compile(r"oo"), "o"), (re.compile(r"uu"), "u"),
     (re.compile(r"aa"), "a"), (re.compile(r"ii"), "i"), (re.compile(r"ee"), "e"),
-    (re.compile(r"(?<=[a-z])h(?=\b)"), ""),     # trailing h long vowel: "ohtori"? (conservative)
 ]
 _ORDINAL_SEASON = re.compile(
     r"\b(?:(\d+)(?:st|nd|rd|th)\s+season|season\s+(\d+)|s(\d+))\b", re.I)
@@ -37,7 +36,7 @@ def norm_title(title: str) -> str:
         if w in _ROMAN:
             w = _ROMAN[w]
         if w.isascii() and w.isalpha():
-            for rx, rep in _ROMAJI_FOLDS[:6]:
+            for rx, rep in _ROMAJI_FOLDS:
                 w = rx.sub(rep, w)
         words.append(w)
     return " ".join(words)
@@ -89,7 +88,7 @@ META_TAGS = {
     "unknown", "remastered", "based on a light novel", "based on a novel",
     "based on a video game", "based on a visual novel", "based on a web novel",
     "based on a webtoon", "based on a 4-koma manga", "novel", "light novel",
-    "visual novel", "video game", "4-koma",
+    "visual novel", "video game", "4-koma", "anime influenced", "foreign",
 }
 
 GENRE_TAGS = {
@@ -126,6 +125,8 @@ def origin_from_tags(tags: list[str]) -> tuple[str | None, bool]:
         return "TW", co
     if "japanese production" in s:
         return "JP", co
+    if "anime influenced" in s:
+        return "WESTERN", co
     if any(t.endswith("-japanese co-production") for t in s):
         return "JP", True
     for t in s:
