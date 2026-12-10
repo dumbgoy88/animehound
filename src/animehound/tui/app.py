@@ -1570,6 +1570,14 @@ class AnimeHoundTUI(App):
         tables = pane.query(DataTable)
         if tables:
             tables.first().focus()
+        else:
+            # Don't leave focus on a widget in the tab we just left: TabbedContent
+            # follows focus and would switch straight back to it.
+            dash = pane.query(Dashboard)
+            if dash:
+                dash.first().focus()
+            else:
+                self.set_focus(None)
 
     def action_tab(self, tab: str) -> None:
         if isinstance(self.screen, ModalScreen):
