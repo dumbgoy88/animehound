@@ -201,3 +201,23 @@ def test_anime_sources_and_games():
     n = "Some.Western.Movie.2016.1080p.BluRay.H264.AAC-GRP[TGx]"
     v = classify(ReleaseFacts(path=n, name=n, parsed=parse_name(n), video_count=1), [], {}, ClassificationPolicy())
     assert v.cls == "non_anime"
+
+
+def test_accept_whole_show(db, settings, tmp_path):
+    from animehound.library import Library
+    from animehound.scanner import Scanner
+    root = tmp_path / "t"
+    root.mkdir()
+    for e in (1, 2, 3):
+        (root / f"Gakuen.Alice.S01E0{e}.1080p.WEB-DL.mkv").write_bytes(b"x")
+    sc = Scanner(db, settings)
+    sc.add_root(str(root))
+    sc.scan()
+    lib = Library(db)
+    ids = [r[0] for r in db.query("SELECT id FROM releases ORDER BY id")]
+    aid = db.scalar("SELECT eff_anime_id FROM release_effective WHERE id=?", (ids[0],))
+    assert aid and all(db.scalar("SELECT eff_anime_id FROM release_effective WHERE id=?", (i,)) == aid for i in ids)
+    db.execute("UPDATE releases SET auto_class='probable', review_state='needs_review'")
+    assert sorted(lib.same_show_queued([ids[0]])) == sorted(ids)
+    lib.confirm_releases(lib.same_show_queued([ids[0]]))
+    assert not lib.review_queue(states=("needs_review",))

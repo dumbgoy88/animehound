@@ -556,7 +556,8 @@ class ReviewPage(Page):
         self.search.setPlaceholderText("filter…")
         self.search.textChanged.connect(lambda t: self.table.proxy.setFilterFixedString(t))
         bar.addWidget(self.search, 1)
-        for t, f in (("Accept (A)", self.accept), ("Not anime (N)", self.non_anime), ("Ignore (I)", self.ignore),
+        for t, f in (("Accept (A)", self.accept), ("Accept whole show", self.accept_show),
+                     ("Not anime (N)", self.non_anime), ("Ignore (I)", self.ignore),
                      ("Change match… (C)", self.change), ("Exclude permanently (E)", self.exclude),
                      ("Accept all probable", self.accept_probable)):
             bar.addWidget(button(t, f))
@@ -619,6 +620,13 @@ class ReviewPage(Page):
 
     def accept(self):
         self.core.library.confirm_releases(self.ids())
+        self.reload()
+
+    def accept_show(self):
+        """Accept the selection plus every queued release matched to the same title(s)."""
+        ids = self.core.library.same_show_queued(self.ids())
+        n = self.core.library.confirm_releases(ids)
+        self.window().statusBar().showMessage(f"confirmed {n} release(s)", 5000)
         self.reload()
 
     def accept_probable(self):

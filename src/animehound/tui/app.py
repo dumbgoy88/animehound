@@ -966,7 +966,8 @@ class LibraryPane(ListPane):
 
 class ReviewPane(ListPane):
     BINDINGS = ListPane.BINDINGS + [
-        Binding("a", "accept", "Accept"), Binding("n", "non_anime", "Not anime"), Binding("i", "ignore", "Ignore"),
+        Binding("a", "accept", "Accept"), Binding("A", "accept_show", "Accept show"),
+        Binding("n", "non_anime", "Not anime"), Binding("i", "ignore", "Ignore"),
         Binding("c", "change", "Change match"), Binding("e", "rule", "Exclude dir"), Binding("v", "toggle_all", "All/queue"),
     ]
     show_all = False
@@ -983,15 +984,21 @@ class ReviewPane(ListPane):
     def reload(self) -> None:
         lib = self.app.core.library
         rows = lib.review_queue(states=() if self.show_all else ("needs_review", "pending"),
-                                classes=None if self.show_all else ["probable", "uncertain"])
+                                classes=None if self.show_all else ["probable", "uncertain"], group_by_show=True)
         self.rows = {str(r["id"]): r for r in rows}
+        per_show: dict = {}
+        for r in rows:
+            if r["eff_anime_id"]:
+                per_show[r["eff_anime_id"]] = per_show.get(r["eff_anime_id"], 0) + 1
         t = self.table
         saved = self.remember_cursor()
         t.clear()
         colors = {"anime": MINT, "probable": PEACH, "uncertain": "yellow", "non_anime": "#888888", "ignored": "#666666"}
         for r in rows:
+            k = per_show.get(r["eff_anime_id"], 0)
+            match = (r["anime_title"] or "-")[:40] + (f" ×{k}" if k > 1 else "")
             t.add_row(r["name"][:70], Text(r["eff_class"], style=colors.get(r["eff_class"], "")),
-                      f"{r['auto_confidence']:.2f}", (r["anime_title"] or "-")[:40], str(r["anime_year"] or ""),
+                      f"{r['auto_confidence']:.2f}", match, str(r["anime_year"] or ""),
                       key=str(r["id"]))
         self.restore_cursor(saved)
         self.app.sub_title = f"{len(rows)} releases {'(all)' if self.show_all else 'to review'}"
@@ -1018,6 +1025,16 @@ class ReviewPane(ListPane):
     def action_accept(self) -> None:
         n = self.app.core.library.confirm_releases(self._ids())
         self.app.notify(f"confirmed {n}")
+        self.after_bulk()
+        self.reload()
+
+    def action_accept_show(self) -> None:
+        """A: accept this release and every other queued release matched to the same title."""
+        lib = self.app.core.library
+        ids = lib.same_show_queued(self._ids())
+        n = lib.confirm_releases(ids)
+        titles = {self.rows[str(i)]["anime_title"] for i in self._ids() if str(i) in self.rows}
+        self.app.notify(f"confirmed {n} release(s) of {', '.join(sorted(t for t in titles if t)) or 'this show'}")
         self.after_bulk()
         self.reload()
 

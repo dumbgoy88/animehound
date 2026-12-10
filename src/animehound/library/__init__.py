@@ -365,7 +365,7 @@ class Library:
 
     # -------------------------------------------------- classification review
     def review_queue(self, states: Sequence[str] = ("needs_review",), classes: Sequence[str] | None = None,
-                     limit: int | None = None) -> list[dict]:
+                     limit: int | None = None, group_by_show: bool = False) -> list[dict]:
         q = ("SELECT r.*, a.title AS anime_title, a.year AS anime_year, a.format AS anime_format "
              "FROM release_effective r LEFT JOIN anime a ON a.id=r.eff_anime_id WHERE r.status!='missing'")
         params: list = []
@@ -375,7 +375,8 @@ class Library:
         if classes:
             q += f" AND r.eff_class IN ({','.join('?' * len(classes))})"
             params += list(classes)
-        q += " ORDER BY r.auto_confidence DESC, r.name"
+        q += (" ORDER BY coalesce(a.title, r.name) COLLATE NOCASE, r.name" if group_by_show
+              else " ORDER BY r.auto_confidence DESC, r.name")
         if limit:
             q += f" LIMIT {int(limit)}"
         out = []
@@ -428,6 +429,19 @@ class Library:
                             "ELSE auto_class END, user_anime_id=coalesce(user_anime_id, auto_anime_id), "
                             "review_state='confirmed' WHERE id=?", [(i,) for i in ids])
         return len(ids)
+
+    def same_show_queued(self, release_ids: Iterable[int]) -> list[int]:
+        """Releases still waiting for review that are matched to the same title(s)
+        as ``release_ids`` (e.g. all single-episode files of one show)."""
+        ids = list(release_ids)
+        if not ids:
+            return []
+        q = ",".join("?" * len(ids))
+        return [r[0] for r in self.db.query(
+            "SELECT id FROM release_effective WHERE status!='missing' AND review_state IN ('needs_review','pending') "
+            "AND eff_class IN ('probable','uncertain') AND eff_anime_id IN "
+            f"(SELECT eff_anime_id FROM release_effective WHERE id IN ({q}) AND eff_anime_id IS NOT NULL) "
+            f"UNION SELECT id FROM releases WHERE id IN ({q})", ids + ids)]
 
     def clear_correction(self, release_ids: Iterable[int]) -> None:
         self.db.executemany("UPDATE releases SET user_class=NULL, user_anime_id=NULL, user_category=NULL, "
