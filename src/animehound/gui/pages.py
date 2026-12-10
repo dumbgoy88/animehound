@@ -512,7 +512,7 @@ class LibraryPage(Page):
         miss = (c.get("missing") or c.get("possibly_missing") or []) if c else []
         html = [f"<h2 style='color:{PINK}'>{d['title']}</h2>",
                 f"<div style='color:{MUTED}'>{d.get('title_english') or ''} {d.get('title_japanese') or ''}</div>",
-                f"<p>{d['format']} · {d['year'] or '?'} · {d['episodes'] or '?'} eps · aggregate {d['score'] or '–'}"
+                f"<p>{d['format']} · {d['year'] or '?'} · {d['episodes'] or '?'} eps · aggregate {f"{d['score']:.1f}" if d['score'] else '–'}"
                 f" · studios: {', '.join(d['studios']) or '–'}</p>",
                 f"<p>Your rating <b style='color:{rating_color(u.get('rating')) or MUTED};font-size:14pt'>"
                 f"{rating_stars(u.get('rating')) or 'not rated (press 1–9, 0 = 10)'}</b> · status "
@@ -1155,7 +1155,7 @@ class RecommendPage(Page):
         pct = ex.get("popularity_percentile")
         self.detail.setHtml(
             f"<h2 style='color:{PINK}'>{r['title']}</h2><p>{r['format']} · {r['year'] or '?'} · {r.get('episodes') or '?'} eps"
-            f" · aggregate {r.get('agg_score') or '–'} · popularity: {pop_label(pct)}</p>"
+            f" · aggregate {f"{r['agg_score']:.1f}" if r.get('agg_score') else '–'} · popularity: {pop_label(pct)}</p>"
             f"<p><b>Match score {r['score']:.2f}</b> (heuristic) · metadata confidence "
             f"{ex.get('metadata_confidence')}</p><b>Why</b><ul>" + "".join(f"<li>{x}</li>" for x in ex.get("reasons", [])) +
             "</ul>" + ("<b style='color:#f0d070'>Possible mismatches</b><ul>" + "".join(f"<li>{x}</li>" for x in ex["mismatches"])

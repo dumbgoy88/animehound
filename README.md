@@ -1,6 +1,46 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<p align="center"><img src="docs/banner.svg" alt="AnimeHound" width="100%"></p>
 
-# AnimeHound
+<p align="center">
+  <img alt="Python 3.14+" src="https://img.shields.io/badge/python-3.14%2B-f4a7c3?style=for-the-badge&logo=python&logoColor=white&labelColor=2a2438">
+  <img alt="Arch / CachyOS" src="https://img.shields.io/badge/arch%20%2F%20cachyos-ready-c3b1e1?style=for-the-badge&logo=archlinux&logoColor=white&labelColor=2a2438">
+  <img alt="TUI + GUI + CLI" src="https://img.shields.io/badge/TUI%20%C2%B7%20GUI%20%C2%B7%20CLI-a8e6cf?style=for-the-badge&labelColor=2a2438">
+  <img alt="Offline first" src="https://img.shields.io/badge/offline-first-ffd3b6?style=for-the-badge&labelColor=2a2438">
+</p>
+
+<p align="center"><b>A local, private anime library manager and discovery engine for Linux.</b><br>
+Point it at your download folders: it figures out what is anime (and what isn't), matches each release
+to a 40k-title offline catalog, organizes everything into a clean library <i>without breaking seeding</i>,
+and recommends what to watch next, explaining why.</p>
+
+<p align="center">
+  <img src="docs/screenshots/tui-discover.png" alt="Discover tab in the terminal UI with cover art" width="92%">
+</p>
+
+## ✨ Highlights
+
+| | |
+| --- | --- |
+| 🔎 **Knows anime when it sees it** | Parses messy fansub and scene names (`[Group] Show - 01v2 [1080p]`, `Show.S01E04.1080p.CR.WEB-DL.JPN`, `Show 2006+2009+Movie`), matches them against the [manami offline database](https://github.com/manami-project/anime-offline-database), and separates anime from live action, Western cartoons, games and music, with confidence scores and reasons. |
+| 🗂️ **Organizes without fear** | Every plan is a dry run first. Hardlinks by default (zero extra space, torrents keep seeding), then reflinks, then copies only with approval. Every operation is journaled, never overwrites, and can be rolled back. |
+| 🧲 **Torrent-client aware** | Reads (never writes) qBittorrent, Transmission, Deluge and rTorrent so it knows what is still seeding. |
+| 💞 **Recommendations that explain themselves** | Taste profiles from your ratings, tags and feedback; 14 discovery modes (hidden gems, deep cuts, retro, mood, staff, "more like this"…); diversity and franchise de-duplication; *fresh runs* that never repeat the last list. |
+| 🖼️ **Pretty everywhere** | A Textual TUI with real cover art in Kitty (Sixel and half-block fallbacks), a PySide6 desktop app, and a scriptable CLI. |
+| 📥 **Grab what you pick** | Search nyaa.si or XDCC indexes for a recommendation and hand it to your torrent client, only when you choose to. |
+| 🔒 **Private by default** | Your library, paths and ratings stay on your machine. Online metadata lookups are optional and send only normalized titles. |
+
+## 📸 Screenshots
+
+<table>
+<tr><td><img src="docs/screenshots/tui-library.png" alt="Library in the TUI with cover art and rating meters"></td>
+<td><img src="docs/screenshots/gui-recommend.png" alt="Recommendations in the desktop app with explanations"></td></tr>
+<tr><td align="center"><sub>TUI library with covers (Kitty)</sub></td><td align="center"><sub>Desktop app: explainable recommendations</sub></td></tr>
+<tr><td colspan="2"><img src="docs/screenshots/gui-library.png" alt="Library in the desktop app"></td></tr>
+<tr><td colspan="2" align="center"><sub>Desktop app library: covers, star ratings, related titles</sub></td></tr>
+</table>
+
+<sub>Screenshots use a small demo library.</sub>
+
+## What it does
 
 AnimeHound is an anime library manager and discovery engine for CachyOS and Arch Linux. It indexes local media against an offline anime catalog, helps you correct matches and organize releases, and recommends catalog titles based on your ratings, tags, and feedback. It requires Python 3.14 or newer and provides a CLI, a Textual TUI, and a Qt GUI.
 

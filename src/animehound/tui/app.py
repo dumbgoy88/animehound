@@ -28,7 +28,10 @@ CoverImage = None
 if os.environ.get("ANIMEHOUND_TUI_TEXT_ONLY") != "1":
     try:  # optional terminal graphics (Kitty TGP / Sixel / unicode half-cells fallback)
         from textual_image import renderable as _probe  # noqa: F401 - probe terminal before App starts
-        from textual_image.widget import Image as CoverImage
+        if os.environ.get("ANIMEHOUND_TUI_COVERS") == "halfcell":  # plain-text covers (any terminal, screenshots)
+            from textual_image.widget import HalfcellImage as CoverImage
+        else:
+            from textual_image.widget import Image as CoverImage
     except Exception:  # pragma: no cover - optional dependency
         CoverImage = None
 

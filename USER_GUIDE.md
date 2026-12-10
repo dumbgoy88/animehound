@@ -143,7 +143,7 @@ The shortcut labels below match the applications' own help and headers.
 
 `animehound probe` fills missing stream metadata for present, complete video files, including codecs and available audio/subtitle languages. Scanning alone derives media hints from filenames. `animehound play ANIME_ID` or the interface shortcuts launch the next unwatched file. The GUI and TUI can use mpv IPC to record a numbered episode at 90% playback while the interface stays open. The CLI launches the player and exits.
 
-Terminal Library and Discover can show catalog cover art via `textual-image`. The renderer supports the Kitty graphics protocol, Sixel, and a Unicode half-cell fallback. Covers clear behind modal dialogs. Set `ANIMEHOUND_TUI_TEXT_ONLY=1` before launching the TUI or set `tui_covers = "off"` to disable terminal covers. The GUI and TUI share the cover cache. Set `fetch_artwork = false` to use cached artwork only.
+Terminal Library and Discover can show catalog cover art via `textual-image`. The renderer supports the Kitty graphics protocol, Sixel, and a Unicode half-cell fallback. Covers clear behind modal dialogs. Set `ANIMEHOUND_TUI_COVERS=halfcell` to force plain half-block covers (any terminal), or `ANIMEHOUND_TUI_TEXT_ONLY=1` before launching the TUI or set `tui_covers = "off"` to disable terminal covers. The GUI and TUI share the cover cache. Set `fetch_artwork = false` to use cached artwork only.
 
 ## Discover anime
 
