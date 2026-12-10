@@ -138,7 +138,7 @@ def test_xdcc_download_end_to_end(tmp_path):
 def test_xdcc_refuses_private_dcc_and_overwrite(tmp_path):
     bot = FakeBot(b"abc")
     with pytest.raises(xdcc.XdccError, match="non-public"):
-        xdcc.XdccDownload(_pack(bot), str(tmp_path), connect=_connect, offer_timeout=20).run()
+        xdcc.XdccDownload(_pack(bot), str(tmp_path), connect=_connect, offer_timeout=20, allow_private_irc=True).run()
     (tmp_path / "[Grp] Show - 01.mkv").write_bytes(b"precious")
     bot2 = FakeBot(b"abc")
     with pytest.raises(xdcc.XdccError, match="already exists"):
@@ -190,3 +190,28 @@ def test_qbittorrent_bad_password():
     cl = QBittorrentClient(cfg, "pw", httpx.Client(transport=httpx.MockTransport(handler)))
     with pytest.raises(TorrentClientError, match="wrong username/password"):
         cl.add_torrent("magnet:?xt=urn:btih:abc")
+
+
+@pytest.mark.parametrize("field,value", [("bot", "Bot\r\nQUIT"), ("channels", ["#nibl\r\nPRIVMSG x :y"]),
+                                         ("network", "evil host"), ("port", 0)])
+def test_xdcc_refuses_injection(tmp_path, field, value):
+    pack = xdcc.XdccPack(source="t", bot="Bot", pack=1, name="x", size=1, size_text="", network="irc.example.net",
+                         channels=["#c"])
+    setattr(pack, field, value)
+    with pytest.raises(xdcc.XdccError, match="refusing"):
+        xdcc.XdccDownload(pack, str(tmp_path), allow_private=True, connect=_connect).run()
+
+
+def test_xdcc_refuses_private_irc_server(tmp_path):
+    pack = xdcc.XdccPack(source="t", bot="Bot", pack=1, name="x", size=1, size_text="", network="localhost",
+                         channels=["#c"])
+    with pytest.raises(xdcc.XdccError, match="not a public address"):
+        xdcc.XdccDownload(pack, str(tmp_path), connect=_connect).run()
+
+
+def test_external_links_are_https_and_escaped(db):
+    from animehound.library import Library
+    aid = db.scalar("SELECT id FROM anime LIMIT 1")
+    db.execute("INSERT OR REPLACE INTO anime_ids(anime_id, provider, provider_id) VALUES (?, 'mal', '1/../x?y')", (aid,))
+    for _, url in Library(db).external_links(aid):
+        assert url.startswith("https://") and "/../" not in url

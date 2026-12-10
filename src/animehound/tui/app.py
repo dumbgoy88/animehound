@@ -129,9 +129,28 @@ def rating_compact(v) -> Text:
     return t
 
 
+def _e(value) -> str:
+    """Escape untrusted text (file names, titles, tags, bot messages) for Textual
+    markup: "[SubsPlease]" must display literally and "[/]" must not crash."""
+    return str(value).replace("[", "\\[")
+
+
+def _safe_markup(text: str):
+    """Markup if it parses, otherwise the plain text (never raise at render time)."""
+    from textual.content import Content
+    try:
+        Content.from_markup(text)
+        return text
+    except Exception:
+        return Text(text)
+
+
 def _open_url(url: str) -> None:
-    """Open in the browser without the browser's output scribbling over the TUI."""
+    """Open in the browser without the browser's output scribbling over the TUI.
+    Only web links: never hand xdg-open a file:// or custom-scheme URL."""
     import shutil
+    if not url.lower().startswith(("https://", "http://")):
+        return
     import subprocess
     exe = shutil.which("xdg-open")
     if exe:
@@ -435,7 +454,7 @@ class GetScreen(ModalScreen):
             for i, p in enumerate(res):
                 t.add_row(p.name[:100], p.size_text or human_size(p.size), p.bot, f"#{p.pack}", p.network,
                           p.source, key=str(i))
-        err = "  ".join(f"[yellow]{k}: {v[:80]}[/]" for k, v in errs.items())
+        err = "  ".join(f"[yellow]{k}: {_e(v[:80])}[/]" for k, v in errs.items())
         self.query_one("#get-status", Static).update(f"{len(res)} results  {err}")
         if res:
             t.focus()
@@ -817,23 +836,23 @@ class LibraryPane(ListPane):
             return
         show_cover(self, "lib-cover", d["id"])
         u = d["user"]
-        md = [f"[b {PINK}]{d['title']}[/]", f"{d.get('title_english') or ''}  {d.get('title_japanese') or ''}",
+        md = [f"[b {PINK}]{_e(d['title'])}[/]", _e(f"{d.get('title_english') or ''}  {d.get('title_japanese') or ''}"),
               f"{d['format']} · {d['year'] or '?'} · {d['episodes'] or '?'} eps · score "
               f"{format(d['score'], '.1f') if d['score'] else '-'}",
-              f"studios: {', '.join(d['studios']) or '-'}",
+              f"studios: {_e(', '.join(d['studios'])) or '-'}",
               Text.assemble("your rating: ", rating_meter(u.get("rating")) if u.get("rating") is not None
                             else Text("not rated — press r then 1-9/0", style="dim")).markup,
               f"status: {u.get('status') or '-'} · favourite: {'★ yes' if u.get('favorite') else 'no'}",
-              "", "[b]personal tags[/b]: " + (", ".join(("-" if t['polarity'] < 0 else "") + t["name"] +
+              "", "[b]personal tags[/b]: " + _e(", ".join(("-" if t['polarity'] < 0 else "") + t["name"] +
                                                         ("?" if not t["confirmed"] else "") for t in d["personal_tags"]) or "-"),
-              "[b]provider tags[/b]: " + ", ".join(d["provider_tags"][:20]), ""]
+              "[b]provider tags[/b]: " + _e(", ".join(d["provider_tags"][:20])), ""]
         if d.get("synopsis"):
-            md += [d["synopsis"][:800], ""]
+            md += [_e(d["synopsis"][:800]), ""]
         md.append("[b]releases[/b]")
         for r in d["releases"]:
-            md.append(f"  {r['status']:<11} {human(r['total_size']):>7}  {r['path']}")
+            md.append(f"  {r['status']:<11} {human(r['total_size']):>7}  {_e(r['path'])}")
         if d["related"]:
-            md.append("[b]related[/b]: " + ", ".join(f"{x['title']} ({x['year'] or '?'})" + (" ✓" if x['owned'] else "")
+            md.append("[b]related[/b]: " + ", ".join(f"{_e(x['title'])} ({x['year'] or '?'})" + (" ✓" if x['owned'] else "")
                                                      for x in d["related"][:12]))
         from ..library.collection import completeness
         c = completeness(self.app.core.db, d["id"])
@@ -1015,12 +1034,12 @@ class ReviewPane(ListPane):
         r = self.rows.get(e.row_key.value) if e.row_key else None
         if not r:
             return
-        cands = "\n".join(f"  {c['score']:.2f} {c['title']} ({c.get('year') or '?'}, {c.get('format')}) id {c['anime_id']}"
+        cands = "\n".join(f"  {c['score']:.2f} {_e(c['title'])} ({c.get('year') or '?'}, {c.get('format')}) id {c['anime_id']}"
                           for c in r["candidates"][:5])
         self.query_one("#rv-detail", Static).update(
-            f"[b {PINK}]{r['name']}[/]\n{r['path']}\n\nclass: {r['eff_class']} ({r['auto_confidence']:.2f})"
+            f"[b {PINK}]{_e(r['name'])}[/]\n{_e(r['path'])}\n\nclass: {r['eff_class']} ({r['auto_confidence']:.2f})"
             f"  category: {r.get('auto_category') or '-'}\n\n[b]reasons[/b]\n" +
-            "\n".join(f"  • {x}" for x in r["reasons"]) + f"\n\n[b]candidates[/b]\n{cands or '  none'}")
+            "\n".join(f"  • {_e(x)}" for x in r["reasons"]) + f"\n\n[b]candidates[/b]\n{cands or '  none'}")
 
     def _ids(self) -> list[int]:
         return [int(k) for k in self.targets()]
@@ -1193,12 +1212,12 @@ class OrganizePane(ListPane):
                 sub = node[k]
                 ok = sub["__approved__"]
                 tag = f"[{MINT}]{ok}✓[/]" if ok == sub["__files__"] else (f"{ok}✓ " if ok else "")
-                out.append(f"{'  ' * depth}{k}/  [dim]{sub['__files__']} files[/dim] {tag}")
+                out.append(f"{'  ' * depth}{_e(k)}/  [dim]{sub['__files__']} files[/dim] {tag}")
                 render(sub, depth + 1, out)
             return out
         lines = render(tree)
         self.query_one("#org-tree", Static).update(
-            f"[b {LAV}]After:[/] {dest}/  [dim]({len(lines)} folders; ✓ = approved)[/dim]\n" + "\n".join(lines))
+            f"[b {LAV}]After:[/] {_e(dest)}/  [dim]({len(lines)} folders; ✓ = approved)[/dim]\n" + "\n".join(lines))
 
     @on(DataTable.RowHighlighted)
     def _item_detail(self, e: DataTable.RowHighlighted) -> None:
@@ -1210,9 +1229,9 @@ class OrganizePane(ListPane):
             return
         notes = json.loads(it["warnings"] or "[]") + ([it["conflict"]] if it["conflict"] else [])
         self.query_one("#org-item", Static).update(
-            f"[b {PINK}]{it['title'] or '?'}[/]  {it['operation']} · {it['status']} · {human(it['size'])}\n"
-            f"[dim]from[/dim] {it['source_path']}\n[dim]to  [/dim] {it['dest_path'] or '-'}"
-            + (f"\n[yellow]{'; '.join(notes)}[/]" if notes else "") + "\n")
+            f"[b {PINK}]{_e(it['title'] or '?')}[/]  {it['operation']} · {it['status']} · {human(it['size'])}\n"
+            f"[dim]from[/dim] {_e(it['source_path'])}\n[dim]to  [/dim] {_e(it['dest_path'] or '-')}"
+            + (f"\n[yellow]{_e('; '.join(notes))}[/]" if notes else "") + "\n")
 
     def _pending_unsafe(self) -> tuple[int, int, dict]:
         db = self.app.core.db
@@ -1471,18 +1490,18 @@ class DiscoverPane(ListPane):
         sig = "  ".join(f"{k}={v:.2f}" for k, v in ex.get("signals", {}).items() if v)
         d = self.app.core.library.details(i["anime_id"])
         self.query_one("#rc-detail", Static).update(
-            f"[b {PINK}]{i['title']}[/] ({i['year'] or '?'}, {i['format']}, {i.get('episodes') or '?'} eps)\n"
+            f"[b {PINK}]{_e(i['title'])}[/] ({i['year'] or '?'}, {i['format']}, {i.get('episodes') or '?'} eps)\n"
             f"match score {i['score']:.2f} · metadata confidence {ex.get('metadata_confidence')}"
             f" · popularity: {_pop_label(ex.get('popularity_percentile'))}\n\n[b]Why[/b]\n" +
-            "\n".join(f"  • {r}" for r in ex.get("reasons", [])) +
-            ("\n\n[b yellow]Possible mismatches[/]\n" + "\n".join(f"  • {m}" for m in ex["mismatches"])
+            "\n".join(f"  • {_e(r)}" for r in ex.get("reasons", [])) +
+            ("\n\n[b yellow]Possible mismatches[/]\n" + "\n".join(f"  • {_e(m)}" for m in ex["mismatches"])
              if ex.get("mismatches") else "") +
-            f"\n\n[b]Matching tags[/b]: {', '.join(ex.get('matching_tags', []))}"
-            f"\n[b]Related in library[/b]: {', '.join(ex.get('related_library', [])) or '-'}"
+            f"\n\n[b]Matching tags[/b]: {_e(', '.join(ex.get('matching_tags', [])))}"
+            f"\n[b]Related in library[/b]: {_e(', '.join(ex.get('related_library', []))) or '-'}"
             f"\n[b]Signals[/b]: {sig}\n[b]Sources[/b]: {', '.join(ex.get('sources', []))}"
             f"\n[b]Pages[/b] (o opens the first): "
             f"{', '.join(n for n, _ in self.app.core.library.external_links(i['anime_id'])) or 'title search'}\n\n"
-            f"{(d.get('synopsis') or '')[:700]}\n\n[dim]tags: {', '.join(d.get('provider_tags', [])[:25])}[/dim]")
+            f"{_e((d.get('synopsis') or '')[:700])}\n\n[dim]tags: {_e(', '.join(d.get('provider_tags', [])[:25]))}[/dim]")
 
     def action_decide(self, status: str) -> None:
         from ..recommend.engine import decide
@@ -1654,7 +1673,16 @@ class AnimeHoundTUI(App):
         return super().push_screen(screen, callback, wait_for_dismiss=wait_for_dismiss)
 
     def log_line(self, msg: str) -> None:
-        self.query_one("#log", RichLog).write(msg)
+        self.query_one("#log", RichLog).write(_safe_markup(msg))
+
+    def notify(self, message, *, title: str = "", severity="information", timeout=None, markup: bool = True):
+        if markup and isinstance(message, str):
+            from textual.content import Content
+            try:
+                Content.from_markup(message)
+            except Exception:
+                markup = False      # untrusted text (file names, bot replies): show it literally
+        return super().notify(message, title=title, severity=severity, timeout=timeout, markup=markup)
 
     def _focus_tab(self, tab: str) -> None:
         pane = self.query_one(f"#{tab}", TabPane)

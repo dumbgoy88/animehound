@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from html import escape as _h  # titles / file names / tags are untrusted text
+
 import json
 import os
 import webbrowser
@@ -220,7 +222,7 @@ class DashboardPage(Page):
                                        f"<br><span style='color:{MUTED}'>offline db "
                                        f"{self.core.db.kv_get('catalog.offline_db.last_update', 'not imported')}</span>")
         roots = self.core.scanner().roots()
-        self.log.setHtml("<b>Library roots</b><br>" + ("<br>".join(f"{r['kind']}: {r['path']}" for r in roots) or
+        self.log.setHtml("<b>Library roots</b><br>" + ("<br>".join(f"{r['kind']}: {_h(r['path'])}" for r in roots) or
                                                        "<i>none yet — add a torrent directory to begin</i>"))
         rec = self.core.db.kv_get("recovery.last_messages")
         if rec:
@@ -505,34 +507,34 @@ class LibraryPage(Page):
         from ..library.collection import completeness
         c = completeness(self.core.db, r["id"])
         u = d["user"]
-        links = [f"<a href='{u}'>{n}</a>" for n, u in self.core.library.external_links(r["id"])]
+        links = [f"<a href='{_h(u)}'>{n}</a>" for n, u in self.core.library.external_links(r["id"])]
         from urllib.parse import quote
         for name, tpl in self.core.settings.external_links.items():
             links.append(f"<a href='{tpl.replace('{title_q}', quote(d['title']))}'>{name}</a>")
         miss = (c.get("missing") or c.get("possibly_missing") or []) if c else []
-        html = [f"<h2 style='color:{PINK}'>{d['title']}</h2>",
-                f"<div style='color:{MUTED}'>{d.get('title_english') or ''} {d.get('title_japanese') or ''}</div>",
+        html = [f"<h2 style='color:{PINK}'>{_h(d['title'])}</h2>",
+                f"<div style='color:{MUTED}'>{_h(d.get('title_english') or '')} {_h(d.get('title_japanese') or '')}</div>",
                 f"<p>{d['format']} · {d['year'] or '?'} · {d['episodes'] or '?'} eps · aggregate {f"{d['score']:.1f}" if d['score'] else '–'}"
-                f" · studios: {', '.join(d['studios']) or '–'}</p>",
+                f" · studios: {_h(', '.join(d['studios'])) or '–'}</p>",
                 f"<p>Your rating <b style='color:{rating_color(u.get('rating')) or MUTED};font-size:14pt'>"
                 f"{rating_stars(u.get('rating')) or 'not rated (press 1–9, 0 = 10)'}</b> · status "
                 f"<b>{u.get('status') or '–'}</b>{' · ★' if u.get('favorite') else ''}</p>",
-                f"<p><b>Personal tags</b>: " + (", ".join(("−" if t['polarity'] < 0 else "") + t['name'] +
+                f"<p><b>Personal tags</b>: " + (", ".join(("−" if t['polarity'] < 0 else "") + _h(t['name']) +
                                                          ("<i>(suggested)</i>" if not t['confirmed'] else "")
                                                          for t in d['personal_tags']) or "–") + "</p>",
-                f"<p style='color:{MUTED}'><b>Provider tags</b>: {', '.join(d['provider_tags'][:25])}</p>"]
+                f"<p style='color:{MUTED}'><b>Provider tags</b>: {_h(', '.join(d['provider_tags'][:25]))}</p>"]
         if c and c.get("expected"):
             html.append(f"<p><b>Episodes</b> {c['present']}/{c['expected']} " +
                         (f"— {'missing' if c['confident'] else 'possibly missing'}: {', '.join(str(int(m)) for m in miss[:20])}"
                          if miss else "✓") + (f"<br><span style='color:{MUTED}'>{'; '.join(c['notes'])}</span>" if c['notes'] else "")
                         + "</p>")
         if d.get("synopsis"):
-            html.append(f"<p>{d['synopsis'][:1200]}</p>")
+            html.append(f"<p>{_h(d['synopsis'][:1200])}</p>")
         html.append("<p><b>Files</b><br>" + "<br>".join(
-            f"<span style='color:{MUTED}'>{x['status']}</span> {human(x['total_size'])} — {x['path']}" for x in d["releases"]) + "</p>")
+            f"<span style='color:{MUTED}'>{x['status']}</span> {human(x['total_size'])} — {_h(x['path'])}" for x in d["releases"]) + "</p>")
         if d["related"]:
             html.append("<p><b>Related</b><br>" + "<br>".join(
-                f"{'✓' if x['owned'] else '·'} {x['title']} ({x['year'] or '?'}, {x['format']})" for x in d["related"][:15]) + "</p>")
+                f"{'✓' if x['owned'] else '·'} {_h(x['title'])} ({x['year'] or '?'}, {x['format']})" for x in d["related"][:15]) + "</p>")
         html.append("<p>" + " · ".join(links) + "</p>")
         self.detail.setHtml("".join(html))
 
@@ -610,12 +612,12 @@ class ReviewPage(Page):
         r = self.table.current_row()
         if not r:
             return
-        cands = "".join(f"<li>{c['score']:.2f} — {c['title']} ({c.get('year') or '?'}, {c.get('format')})</li>"
+        cands = "".join(f"<li>{c['score']:.2f} — {_h(c['title'])} ({c.get('year') or '?'}, {c.get('format')})</li>"
                         for c in r["candidates"][:6])
-        self.detail.setHtml(f"<h3 style='color:{PINK}'>{r['name']}</h3><p style='color:{MUTED}'>{r['path']}</p>"
+        self.detail.setHtml(f"<h3 style='color:{PINK}'>{_h(r['name'])}</h3><p style='color:{MUTED}'>{_h(r['path'])}</p>"
                             f"<p><b>{r['eff_class']}</b> ({r['auto_confidence']:.2f}) · category {r.get('auto_category') or '–'}"
                             f"{' · <b>user corrected</b>' if r.get('user_class') or r.get('user_anime_id') else ''}</p>"
-                            "<b>Reasons</b><ul>" + "".join(f"<li>{x}</li>" for x in r["reasons"]) + "</ul>"
+                            "<b>Reasons</b><ul>" + "".join(f"<li>{_h(x)}</li>" for x in r["reasons"]) + "</ul>"
                             f"<b>Candidates</b><ol>{cands or '<li>none</li>'}</ol>")
 
     def accept(self):
@@ -1154,16 +1156,16 @@ class RecommendPage(Page):
                       for k, v in ex.get("signals", {}).items() if v)
         pct = ex.get("popularity_percentile")
         self.detail.setHtml(
-            f"<h2 style='color:{PINK}'>{r['title']}</h2><p>{r['format']} · {r['year'] or '?'} · {r.get('episodes') or '?'} eps"
+            f"<h2 style='color:{PINK}'>{_h(r['title'])}</h2><p>{r['format']} · {r['year'] or '?'} · {r.get('episodes') or '?'} eps"
             f" · aggregate {f"{r['agg_score']:.1f}" if r.get('agg_score') else '–'} · popularity: {pop_label(pct)}</p>"
             f"<p><b>Match score {r['score']:.2f}</b> (heuristic) · metadata confidence "
-            f"{ex.get('metadata_confidence')}</p><b>Why</b><ul>" + "".join(f"<li>{x}</li>" for x in ex.get("reasons", [])) +
+            f"{ex.get('metadata_confidence')}</p><b>Why</b><ul>" + "".join(f"<li>{_h(x)}</li>" for x in ex.get("reasons", [])) +
             "</ul>" + ("<b style='color:#f0d070'>Possible mismatches</b><ul>" + "".join(f"<li>{x}</li>" for x in ex["mismatches"])
                        + "</ul>" if ex.get("mismatches") else "") +
-            f"<p><b>Matching tags</b>: {', '.join(ex.get('matching_tags', []))}<br><b>Related in your library</b>: "
-            f"{', '.join(ex.get('related_library', [])) or '–'}<br><b>Sources</b>: {', '.join(ex.get('sources', []))}</p>"
+            f"<p><b>Matching tags</b>: {_h(', '.join(ex.get('matching_tags', [])))}<br><b>Related in your library</b>: "
+            f"{_h(', '.join(ex.get('related_library', []))) or '–'}<br><b>Sources</b>: {', '.join(ex.get('sources', []))}</p>"
             f"<table><tr><th align=left>signal</th><th>value</th><th>weighted</th></tr>{sig}</table>"
-            f"<p>{(d.get('synopsis') or '')[:1200]}</p>"
+            f"<p>{_h((d.get('synopsis') or '')[:1200])}</p>"
             f"<p style='color:{MUTED}'>{', '.join(d.get('provider_tags', [])[:30])}</p>" +
             "<p>" + " · ".join(f"<a href='{u}'>{n}</a>" for n, u in self.core.library.external_links(r["anime_id"]))
             + "</p>")

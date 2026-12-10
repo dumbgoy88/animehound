@@ -160,13 +160,14 @@ class XdccDownload:
     def __init__(self, pack: XdccPack, dest_dir: str, *, nick: str | None = None,
                  progress: Progress | None = None, cancel: Callable[[], bool] | None = None,
                  offer_timeout: float = 600, idle_timeout: float = 120, allow_private: bool = False,
-                 connect=None):
+                 connect=None, allow_private_irc: bool | None = None):
         self.pack, self.dest_dir = pack, os.path.abspath(dest_dir)
         self.nick = nick or f"ah{random.randrange(16 ** 6):06x}"
         self.progress = progress or (lambda *a: None)
         self.cancel = cancel or (lambda: False)
         self.offer_timeout, self.idle_timeout = offer_timeout, idle_timeout
         self.allow_private = allow_private          # tests only
+        self.allow_private_irc = allow_private if allow_private_irc is None else allow_private_irc
         self._connect = connect or self._default_connect
 
     # -- IRC -------------------------------------------------------------
@@ -197,8 +198,30 @@ class XdccDownload:
                 line, _, buf = buf.partition(b"\n")
                 yield line.rstrip(b"\r").decode("utf-8", "replace")
 
+    def _validate(self) -> None:
+        """Search results come from third-party sites: never let them inject IRC
+        commands (CR/LF), pick odd ports, or point us at a private address."""
+        p = self.pack
+        bad = re.compile(r"[\x00-\x20\x7f,:]")
+        if not p.bot or bad.search(p.bot) or not 0 < int(p.pack) < 10 ** 10:
+            raise XdccError(f"refusing pack with an invalid bot name/number: {p.bot!r} #{p.pack}")
+        if any(not ch.startswith(("#", "&")) or bad.search(ch[1:]) or len(ch) > 64 for ch in p.channels):
+            raise XdccError(f"refusing invalid channel name(s): {p.channels!r}")
+        if not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", p.network or "") or not 1 <= int(p.port) <= 65535:
+            raise XdccError(f"refusing invalid IRC server {p.network!r}:{p.port}")
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_\-\[\]\\^{}|`]{0,29}", self.nick):
+            raise XdccError("invalid IRC nick")
+        if not self.allow_private_irc:
+            try:
+                addrs = {a[4][0] for a in socket.getaddrinfo(p.network, p.port, type=socket.SOCK_STREAM)}
+            except OSError as e:
+                raise XdccError(f"cannot resolve {p.network}: {e}") from e
+            if not addrs or any(not ipaddress.ip_address(a.split("%")[0]).is_global for a in addrs):
+                raise XdccError(f"refusing IRC server {p.network}: not a public address")
+
     def run(self) -> str:
         p = self.pack
+        self._validate()
         self.progress("connecting", 0, p.size, f"connecting to {p.network}")
         self.sock = self._connect(p.network, p.port, p.tls)
         try:

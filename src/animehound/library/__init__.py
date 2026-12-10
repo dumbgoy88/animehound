@@ -486,7 +486,8 @@ class Library:
                 "(SELECT id FROM anime WHERE duplicate_of=?) OR anime_id=(SELECT duplicate_of FROM anime WHERE id=?)",
                 (anime_id, anime_id, anime_id)):
             ids.setdefault(prov, pid)
-        return [(name, tpl.format(ids[p])) for p, name, tpl in self.URL_TEMPLATES if p in ids]
+        from urllib.parse import quote
+        return [(name, tpl.format(quote(str(ids[p]), safe=""))) for p, name, tpl in self.URL_TEMPLATES if p in ids]
 
     def best_url(self, anime_id: int) -> str | None:
         links = self.external_links(anime_id)

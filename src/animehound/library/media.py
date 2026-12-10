@@ -159,7 +159,9 @@ class PlayerSession:
         sock = None
         is_mpv = os.path.basename(exe) == "mpv" and self.on_watched is not None
         if is_mpv:
-            sock = os.path.join(tempfile.gettempdir(), f"animehound-mpv-{os.getpid()}-{time.time_ns()}.sock")
+            rt = os.environ.get("XDG_RUNTIME_DIR")
+            base = rt if rt and os.path.isdir(rt) else tempfile.mkdtemp(prefix="animehound-mpv-")  # 0700 either way
+            sock = os.path.join(base, f"animehound-mpv-{os.getpid()}-{time.time_ns()}.sock")
             cmd = [cmd[0], f"--input-ipc-server={sock}", *cmd[1:]]
         if "--" not in cmd:
             cmd.append("--")

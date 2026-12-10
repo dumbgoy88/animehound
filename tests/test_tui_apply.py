@@ -69,3 +69,32 @@ async def test_apply_continues_on_other_tabs_and_quit_asks(tmp_path, monkeypatch
         pane._applying = False
         await pilot.pause(0.5)
     assert not app.is_running
+
+
+async def test_untrusted_names_never_break_markup(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANIMEHOUND_TUI_TEXT_ONLY", "1")
+    from textual.widgets import Static
+    from animehound.catalog.importer import import_offline_db
+    from animehound.core import App as Core
+    from animehound.tui.app import AnimeHoundTUI
+    from fixtures.catalog import fixture_catalog
+
+    core = Core()
+    import_offline_db(core.db, fixture_catalog())
+    root = tmp_path / "t"
+    (root / "[Grp] Gakuen Alice [b] [link=x]").mkdir(parents=True)
+    (root / "[Grp] Gakuen Alice [b] [link=x]" / "[Grp] Gakuen Alice - 01.mkv").write_bytes(b"x")
+    sc = core.scanner()
+    sc.add_root(str(root))
+    sc.scan()
+    app = AnimeHoundTUI(core)
+    async with app.run_test(size=(180, 50)) as pilot:
+        app.notify("bot says [/] closed")
+        app.log_line("scan [/] weird")
+        await pilot.press("2")
+        await pilot.pause(0.5)
+        await pilot.press("down", "up")
+        await pilot.pause(0.5)
+        text = str(app.query_one("#lib-detail", Static).render())
+        assert "[Grp] Gakuen Alice [b] [link=x]" in text
+        assert app.is_running
