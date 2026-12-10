@@ -1008,6 +1008,7 @@ class RecommendPage(Page):
         self.seed.setSpecialValueText("random")
         f.addWidget(self.seed)
         f.addWidget(button("Recommend", self.run, primary=True))
+        f.addWidget(button("Fresh run", self.run_fresh, tip="Same settings, but nothing shown in the last run"))
         lay.addLayout(f)
         bar = QHBoxLayout()
         self.runs = QComboBox()
@@ -1097,8 +1098,12 @@ class RecommendPage(Page):
                          mood_tags=moods, decades=decades, seed_anime=ids, diversity=self.div.value() / 100,
                          seed=self.seed.value() or None)
 
-    def run(self, seeds=None):
+    def run_fresh(self):
+        self.run(avoid_runs=1)
+
+    def run(self, seeds=None, avoid_runs: int = 0):
         p = self.params(seeds)
+        p.avoid_runs = avoid_runs
         self.note.setText("Computing…")
 
         def done(res):

@@ -367,7 +367,7 @@ def cmd_recommend(app: App, a) -> int:
                   decades=a.decade or [], obscurity=a.obscurity, formats=a.format or [],
                   year_min=a.year_min, year_max=a.year_max, min_score=a.min_score,
                   include_owned_unwatched=a.include_owned, profiles=a.profile or [], diversity=a.diversity,
-                  name=a.name, weights=weights, exclude_tags=a.exclude_tag or [], include_tags=a.include_tag or [])
+                  name=a.name, weights=weights, exclude_tags=a.exclude_tag or [], include_tags=a.include_tag or [], avoid_runs=a.fresh)
     if a.save_preset:
         app.db.execute("INSERT INTO presets(kind, name, params) VALUES ('discovery', ?, ?) ON CONFLICT(kind, name) "
                        "DO UPDATE SET params=excluded.params", (a.save_preset, p.model_dump_json()))
@@ -852,6 +852,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--year-max", type=int)
     s.add_argument("--min-score", type=float)
     s.add_argument("--diversity", type=float, default=0.35)
+    s.add_argument("--fresh", type=int, nargs="?", const=1, default=0, metavar="N",
+                   help="don't repeat anything shown in the last N runs (default 1)")
     s.add_argument("--include-owned", action="store_true")
     s.add_argument("--name")
     s.add_argument("--weight", action="append", help="override a signal weight, e.g. --weight community=1.5 "

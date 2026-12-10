@@ -1346,7 +1346,7 @@ class OrganizePane(ListPane):
 
 class DiscoverPane(ListPane):
     BINDINGS = ListPane.BINDINGS + [
-        Binding("R", "run", "Run"), Binding("y", "decide('accepted')", "Want"), Binding("n", "decide('rejected')", "Not interested"),
+        Binding("R", "run", "Run"), Binding("F", "run(1)", "Fresh run"), Binding("y", "decide('accepted')", "Want"), Binding("n", "decide('rejected')", "Not interested"),
         Binding("w", "decide('watchlist')", "Watchlist"), Binding("s", "decide('skipped')", "Skip"),
         Binding("h", "decide('hide_franchise')", "Hide fr."), Binding("m", "decide('more_like')", "More"),
         Binding("l", "decide('less_like')", "Less"), Binding("x", "decide('non_anime')", show=False),
@@ -1383,7 +1383,8 @@ class DiscoverPane(ListPane):
     def _go(self) -> None:
         self.action_run()
 
-    def action_run(self) -> None:
+    def action_run(self, avoid_runs: int = 0) -> None:
+        """R: run · F: fresh run -- same settings, but nothing shown in the previous run."""
         from ..recommend.engine import RecParams
         extra = self.query_one("#rc-extra", Input).value
         moods, decades, seeds = [], [], []
@@ -1400,8 +1401,9 @@ class DiscoverPane(ListPane):
             seeds = [int(k) for k in (lib.first().targets() if lib else [])]
         p = RecParams(mode=mode, count=self.query_one("#rc-count", Select).value,
                       obscurity=self.query_one("#rc-obs", Select).value, mood_tags=moods, decades=decades,
-                      seed_anime=seeds)
-        self.app.notify("computing recommendations…")
+                      seed_anime=seeds, avoid_runs=avoid_runs)
+        self.app.notify("computing fresh recommendations (nothing from the last run)…" if avoid_runs
+                        else "computing recommendations…")
         self._compute(p)
 
     @work(thread=True, exclusive=True)

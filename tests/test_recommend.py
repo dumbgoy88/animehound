@@ -158,3 +158,11 @@ def test_thin_duplicates_are_merged(db, rated):
     assert dup not in [i["anime_id"] for i in r.items]
     links = dict(Library(db).external_links(dup))
     assert "MyAnimeList" in links and "Anime News Network" in links
+
+
+def test_fresh_run_never_repeats_last_run(db, rated):
+    first = Recommender(db).run(RecParams(count=5, seed=1))
+    fresh = Recommender(db).run(RecParams(count=5, seed=1, avoid_runs=1))
+    assert first.items and fresh.items
+    assert not {i["anime_id"] for i in first.items} & {i["anime_id"] for i in fresh.items}
+    assert any("last 1 run" in k for k in fresh.excluded)

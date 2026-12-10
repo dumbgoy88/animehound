@@ -77,6 +77,7 @@ class RecParams(BaseModel):
     exclude_tags: list[str] = Field(default_factory=list)
     exclude_anime: list[int] = Field(default_factory=list)
     exclude_franchises: list[int] = Field(default_factory=list)
+    avoid_runs: int = 0                                       # never repeat titles shown in the last N runs
     include_adult: bool = False
     include_owned_unwatched: bool = False
     include_franchise_installments: bool = False
@@ -202,6 +203,11 @@ class Recommender:
         drop("rejected / marked non-anime", idmask(st["rejected"] | st["not_interested"]))
         drop("hidden franchise", np.isin(F.franchise, list(st["hidden_fr"] | set(p.exclude_franchises))))
         drop("excluded titles", idmask(p.exclude_anime))
+        if p.avoid_runs > 0:
+            recent = {r[0] for r in self.db.query(
+                "SELECT DISTINCT anime_id FROM rec_items WHERE run_id IN "
+                "(SELECT id FROM rec_runs ORDER BY id DESC LIMIT ?)", (p.avoid_runs,))}
+            drop(f"shown in the last {p.avoid_runs} run(s)", idmask(recent))
         if p.mode == "rediscover":
             drop("not owned", ~owned_m)
             drop("already watched", watched_m | idmask(st["rated"]))
