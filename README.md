@@ -5,6 +5,7 @@
   <img alt="Arch / CachyOS" src="https://img.shields.io/badge/arch%20%2F%20cachyos-ready-c3b1e1?style=for-the-badge&logo=archlinux&logoColor=white&labelColor=2a2438">
   <img alt="TUI + GUI + CLI" src="https://img.shields.io/badge/TUI%20%C2%B7%20GUI%20%C2%B7%20CLI-a8e6cf?style=for-the-badge&labelColor=2a2438">
   <img alt="Offline first" src="https://img.shields.io/badge/offline-first-ffd3b6?style=for-the-badge&labelColor=2a2438">
+  <img alt="License: personal use" src="https://img.shields.io/badge/license-personal%20use-e8a25c?style=for-the-badge&labelColor=2a2438">
 </p>
 
 <p align="center"><b>A local, private anime library manager and discovery engine for Linux.</b><br>
@@ -159,3 +160,8 @@ For a commands-only installation, run `uv tool uninstall animehound`. Both unins
 ## Documentation
 
 [User guide](USER_GUIDE.md) · [Testing](TESTING.md) · [Sources and privacy](SOURCES.md) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Progress](PROGRESS.md)
+
+## License
+
+Free for personal use: you may install and run AnimeHound for yourself. Reusing, redistributing or selling the code
+requires permission. See [LICENSE](LICENSE).

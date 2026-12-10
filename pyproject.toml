@@ -3,6 +3,8 @@ name = "animehound"
 version = "0.1.0"
 description = "Anime library management, safe organization and discovery engine"
 requires-python = ">=3.14"
+license = "LicenseRef-AnimeHound-Personal-Use"
+license-files = ["LICENSE"]
 dependencies = [
     "anitopy>=2.1.1",
     "httpx>=0.29.0",
