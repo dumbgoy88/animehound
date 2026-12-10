@@ -212,6 +212,14 @@ class Library:
             self.db.execute("DELETE FROM watch_progress WHERE anime_id=? AND episode=?", (anime_id, episode))
         n = self.db.scalar("SELECT count(*) FROM watch_progress WHERE anime_id=?", (anime_id,))
         self._update([anime_id], episodes_watched=n)
+        if watched:
+            # status follows what you actually watch (dropped / on hold are left alone)
+            total = self.db.scalar("SELECT episodes FROM anime WHERE id=?", (anime_id,))
+            status = self.db.scalar("SELECT status FROM user_anime WHERE anime_id=?", (anime_id,))
+            if status in (None, "plan_to_watch", "watching"):
+                new = "completed" if total and n >= total else "watching"
+                if new != status:
+                    self.set_status([anime_id], new)
 
     # ---------------------------------------------------------------------- tags
     def ensure_starter_tags(self) -> None:

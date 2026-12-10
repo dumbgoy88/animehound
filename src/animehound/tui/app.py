@@ -750,7 +750,15 @@ class Dashboard(VerticalScroll):
                  f"releases: {s['releases']} " + " ".join(f"{k}={v}" for k, v in sorted(s['by_class'].items())),
                  f"needs review: [b]{s['review_pending']}[/b] · unavailable: {s['unavailable']} · "
                  f"pending plans: {s['plans_pending']}",
-                 "roots: " + (", ".join(f"{r['path']} ({r['kind']})" for r in roots) or "[yellow]none — run animehound setup[/]")]
+                 "roots: " + (", ".join(f"{_e(r['path'])} ({r['kind']})" for r in roots) or "[yellow]none — run animehound setup[/]")]
+        from ..library.media import continue_watching
+        cw = continue_watching(core.db, 6)
+        if cw:
+            lines.append(f"\n[b {PINK}]Continue watching[/]  [dim](library tab: P plays the next episode)[/dim]")
+            for c in cw:
+                ep = c["next_episode"]
+                ep_s = f"ep {ep:g}" if isinstance(ep, (int, float)) else "next file"
+                lines.append(f"  ▶ {_e(c['title'])} — {ep_s}  [dim]({c['seen']}/{c['episodes'] or '?'} watched)[/dim]")
         self.query_one("#stats", Static).update("\n".join(lines))
 
 

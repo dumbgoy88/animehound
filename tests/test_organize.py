@@ -315,3 +315,38 @@ def test_rollback_prunes_only_empty_folders(db, settings, scanned):
     assert dest.exists()                                             # the destination root itself is never removed
     left = [p for p in dest.rglob("*") if p.is_dir() and not any(p.iterdir())]
     assert not left                                                  # no empty folders left behind
+
+
+def test_continue_watching(db, settings, tmp_path):
+    from animehound.library import Library
+    from animehound.library.media import continue_watching
+    from animehound.scanner import Scanner
+    root = tmp_path / "t" / "[Group] Gakuen Alice [1080p]"
+    root.mkdir(parents=True)
+    for e in (1, 2, 3):
+        (root / f"[Group] Gakuen Alice - {e:02d} [1080p].mkv").write_bytes(bytes([e]))
+    sc = Scanner(db, settings)
+    sc.add_root(str(tmp_path / "t"))
+    sc.scan()
+    aid = db.scalar("SELECT id FROM anime WHERE title='Gakuen Alice'")
+    Library(db).mark_episode(aid, 1)
+    cw = continue_watching(db)
+    assert cw and cw[0]["anime_id"] == aid and cw[0]["next_episode"] == 2
+    Library(db).set_status([aid], "completed")
+    assert not continue_watching(db)
+
+
+def test_watching_updates_status(db):
+    from animehound.library import Library
+    lib = Library(db)
+    aid = db.scalar("SELECT id FROM anime WHERE episodes=2 LIMIT 1") or db.scalar("SELECT id FROM anime WHERE episodes>1 LIMIT 1")
+    total = db.scalar("SELECT episodes FROM anime WHERE id=?", (aid,))
+    lib.set_status([aid], "plan_to_watch")
+    lib.mark_episode(aid, 1)
+    assert db.scalar("SELECT status FROM user_anime WHERE anime_id=?", (aid,)) == "watching"
+    for e in range(2, total + 1):
+        lib.mark_episode(aid, e)
+    assert db.scalar("SELECT status FROM user_anime WHERE anime_id=?", (aid,)) == "completed"
+    lib.set_status([aid], "dropped")
+    lib.mark_episode(aid, 1)
+    assert db.scalar("SELECT status FROM user_anime WHERE anime_id=?", (aid,)) == "dropped"

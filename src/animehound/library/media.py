@@ -140,6 +140,26 @@ def next_unwatched(db: Database, anime_id: int) -> dict | None:
     return None
 
 
+def continue_watching(db: Database, limit: int = 8) -> list[dict]:
+    """Shows you are part-way through (most recently watched first), with the next
+    episode on disk. Finished, dropped and on-hold shows are left out."""
+    out = []
+    for r in db.query(
+            "SELECT w.anime_id, a.title, a.episodes, count(*) AS seen, max(w.watched_at) AS last "
+            "FROM watch_progress w JOIN anime a ON a.id=w.anime_id "
+            "LEFT JOIN user_anime u ON u.anime_id=w.anime_id "
+            "WHERE coalesce(u.status, 'watching') NOT IN ('completed','dropped','on_hold') "
+            "GROUP BY w.anime_id ORDER BY last DESC LIMIT ?", (limit * 3,)):
+        nxt = next_unwatched(db, r["anime_id"])
+        if nxt is None:
+            continue
+        out.append({"anime_id": r["anime_id"], "title": r["title"], "seen": r["seen"], "episodes": r["episodes"],
+                    "next_episode": nxt.get("episode"), "next_path": nxt.get("path"), "last": r["last"]})
+        if len(out) >= limit:
+            break
+    return out
+
+
 class PlayerSession:
     """Launches the configured player. For mpv, an IPC socket reports playback
     progress; an episode counts as watched only after >= 90% was played."""
