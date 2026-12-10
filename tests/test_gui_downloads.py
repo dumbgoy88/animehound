@@ -68,7 +68,7 @@ def test_get_dialog_search_and_send(gui_core, monkeypatch):
         assert "(preferred), category 'anime'" in dialog.destination.text()
         dialog.query.returnPressed.emit()
         finish_workers(app)
-        assert queries == ["Example! 1080p"]
+        assert queries == ["Example!"]
         assert dialog.model.index(0, 0).data(Qt.ForegroundRole).name() == MINT
         dialog.table.selectRow(0)
         dialog.get_button.click()

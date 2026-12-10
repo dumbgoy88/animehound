@@ -154,6 +154,7 @@ class DownloadSettings(BaseModel):
     nyaa_filter: int = 0                     # 0 all, 1 no remakes, 2 trusted only
     xdcc_dir: str | None = None              # where XDCC files are written; default: save_path
     irc_nick: str | None = None              # default: random "ah" + hex
+    search_resolution: str = ""              # appended to prefilled searches, e.g. "1080p" ("" = none)
 
 
 class PlayerSettings(BaseModel):

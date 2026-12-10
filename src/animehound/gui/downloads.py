@@ -75,7 +75,7 @@ class GetDialog(QDialog):
         self.xdcc_radio.toggled.connect(self._switch_source)
         search_bar.addWidget(self.nyaa_radio)
         search_bar.addWidget(self.xdcc_radio)
-        self.query = QLineEdit(nyaa.default_query(title))
+        self.query = QLineEdit(nyaa.default_query(title, core.settings.downloads.search_resolution))
         self.query.setAccessibleName("Release search")
         self.query.returnPressed.connect(self.search)
         search_bar.addWidget(self.query, 1)

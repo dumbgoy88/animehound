@@ -93,7 +93,7 @@ def search(query: str, *, category: str = "1_2", filter_: int = 0, http: httpx.C
             client.close()
 
 
-def default_query(title: str, resolution: str | None = "1080p") -> str:
+def default_query(title: str, resolution: str | None = None) -> str:
     t = re.sub(r"[^\w\s'!-]", " ", title)
     t = re.sub(r"\s+", " ", t).strip()
     return f"{t} {resolution}".strip() if resolution else t

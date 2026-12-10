@@ -353,7 +353,7 @@ class GetScreen(ModalScreen):
         from ..downloads import nyaa
         with Vertical(classes="modal", id="get-modal"):
             yield Static("", id="get-head")
-            yield Input(value=nyaa.default_query(self.title_), id="get-q")
+            yield Input(value=nyaa.default_query(self.title_, self.core.settings.downloads.search_resolution), id="get-q")
             yield PaneTable(cursor_type="row", zebra_stripes=True, id="get-table")
             yield Static("", id="get-status")
 
