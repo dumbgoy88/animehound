@@ -50,3 +50,22 @@ async def test_apply_shows_progress(tmp_path, monkeypatch):
     assert seen and seen[0][1] > 0                       # i/total shown
     assert core.db.scalar("SELECT status FROM plans WHERE id=?", (pid,)) == "applied"
     assert all(os.path.exists(i["dest_path"]) for i in org.items(pid) if i["status"] == "done")
+
+
+async def test_apply_continues_on_other_tabs_and_quit_asks(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANIMEHOUND_TUI_TEXT_ONLY", "1")
+    from animehound.tui.app import AnimeHoundTUI, OrganizePane
+    app = AnimeHoundTUI()
+    async with app.run_test(size=(180, 50)) as pilot:
+        pane = app.query_one(OrganizePane)
+        pane._applying = True                      # pretend an apply is running
+        await pilot.press("2")
+        await pilot.press("q")
+        await pilot.pause(0.2)
+        assert app.is_running and type(app.screen).__name__ == "Confirm"
+        await pilot.press("y")
+        await pilot.pause(0.2)
+        assert pane._stop_apply and app.is_running   # waits for the apply to stop
+        pane._applying = False
+        await pilot.pause(0.5)
+    assert not app.is_running

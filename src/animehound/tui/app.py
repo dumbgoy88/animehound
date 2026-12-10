@@ -1278,6 +1278,8 @@ class OrganizePane(ListPane):
 
     def _progress_show(self, total: int, show: bool = True) -> None:
         self.query_one("#org-progress-row").display = show
+        if not show:
+            self.app.title = "AnimeHound"
         if show:
             self.query_one("#org-progress", ProgressBar).update(total=total, progress=0)
 
@@ -1286,6 +1288,7 @@ class OrganizePane(ListPane):
         eta = (total_b - done_b) / speed if speed > 0 else None
         eta_s = (f"{int(eta // 3600)}h{int(eta % 3600 // 60):02d}m" if eta and eta >= 3600 else
                  f"{int(eta // 60)}m{int(eta % 60):02d}s" if eta is not None else "…")
+        self.app.title = f"AnimeHound · organizing {i}/{total} ({100 * done_b // max(total_b, 1)}%) · ETA {eta_s}"
         self.query_one("#org-progress-text", Static).update(
             f" [b]{i}/{total}[/b] files · {human(done_b)} / {human(total_b)} · {human(int(speed))}/s · ETA {eta_s}"
             f"  [dim]{os.path.basename(path)[:70]}[/dim]  [dim](ctrl+x to stop)[/dim]")
@@ -1664,6 +1667,25 @@ class AnimeHoundTUI(App):
 
     def action_downloads(self) -> None:
         self.push_screen(DownloadsScreen())
+
+    async def action_quit(self) -> None:
+        org = self.query_one(OrganizePane)
+        if not org._applying:
+            self.exit()
+            return
+
+        def go(ok: bool | None) -> None:
+            if not ok:
+                return
+            org._stop_apply = True
+            self.notify("stopping the apply, then quitting…")
+
+            def check() -> None:
+                if not org._applying:
+                    self.exit()
+            self.set_interval(0.2, check)
+        self.push_screen(Confirm("Files are still being organized.\n\nStop after the current file and quit? "
+                                 "Everything done so far stays done; the rest stays approved for the next ctrl+x."), go)
 
     def action_help(self) -> None:
         self.push_screen(HelpScreen())
