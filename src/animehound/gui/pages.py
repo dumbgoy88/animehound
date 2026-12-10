@@ -941,8 +941,11 @@ class OrganizePage(Page):
             self.progress.setVisible(False)
             QMessageBox.information(self, "Applied", f"{res['done']} done, {res['failed']} failed ({res['status']}).")
             self.activate()
+        def failed(msg):
+            self.progress.setVisible(False)
+            QMessageBox.warning(self, "Not applied", str(msg))
         run_bg(self, lambda core, p: core.organizer().apply(pid, progress=lambda i, t, s: p(i, t, s)), done,
-               lambda i, t, s: self.progress.setValue(i))
+               lambda i, t, s: self.progress.setValue(i), on_error=failed)
 
     def rollback(self):
         if not self.plan_id:

@@ -1104,6 +1104,10 @@ class OrganizePane(ListPane):
             return
         core.settings.organization.destination = dest
         core.save_settings()
+        kept = core.db.scalar("SELECT count(*) FROM plan_items WHERE plan_id=? AND status IN ('approved','rejected')",
+                              (self.plan_id,))
+        if kept:
+            self.app.notify(f"new plan {self.plan_id}: kept {kept} approve/reject decisions from the plan it replaces")
         self.reload()
 
     def reload(self) -> None:
@@ -1131,6 +1135,7 @@ class OrganizePane(ListPane):
             f"[b]Plan {self.plan_id}[/b] → {dest}  · {s.get('files', 0)} files · {human(s.get('bytes'))} · ops {s.get('by_op')}"
             f" · extra storage [b]{human(s.get('extra_bytes'))}[/b] · conflicts {s.get('conflicts')} · seeding affected "
             f"{s.get('seeding_affected')} · status {st} {warn}"
+            + (f"\n[b {MINT}]{st['approved']} approved — not done yet: press ctrl+x to apply[/]" if st.get("approved") else "")
             + (f"\n[b red]{len(stale)} release(s) in this plan were reclassified since it was made (shown as "
                f"'stale'; they will be skipped). Press n for a fresh plan.[/]" if stale else ""))
         t = self.table
@@ -1196,7 +1201,7 @@ class OrganizePane(ListPane):
             if left:
                 msg += (f"\n{left} still pending ({', '.join(f'{k} ×{v}' for k, v in ops.items())}, "
                         f"+{human(extra)}): select them + a, or Y to approve everything")
-            self.app.notify(msg, timeout=8)
+            self.app.notify(msg + "\nNothing is placed until you press ctrl+x (apply).", timeout=8)
             self.reload()
 
     def action_approve_all(self) -> None:
@@ -1211,7 +1216,7 @@ class OrganizePane(ListPane):
         def go(ok: bool | None) -> None:
             if ok:
                 n = self.app.core.organizer().approve(self.plan_id)
-                self.app.notify(f"approved {n} operations")
+                self.app.notify(f"approved {n} operations — press ctrl+x to apply them")
                 self.reload()
         self.app.push_screen(Confirm(
             f"Approve ALL {left} pending operations in plan {self.plan_id}?\n\n"
@@ -1222,7 +1227,7 @@ class OrganizePane(ListPane):
     def action_approve_sel(self) -> None:
         if self.plan_id:
             n = self.app.core.organizer().approve(self.plan_id, [int(k) for k in self.targets()])
-            self.app.notify(f"approved {n}")
+            self.app.notify(f"approved {n} (ctrl+x applies)")
             self.after_bulk()
             self.reload()
 
@@ -1255,9 +1260,15 @@ class OrganizePane(ListPane):
 
     @work(thread=True, exclusive=True)
     def run_apply(self) -> None:
-        core = self.app.core
-        res = core.organizer().apply(self.plan_id)
-        self.app.call_from_thread(self.app.notify, f"applied: {res}")
+        core, pid = self.app.core, self.plan_id
+        try:
+            res = core.organizer().apply(pid)
+        except ValueError as e:
+            self.app.call_from_thread(self.app.notify, str(e), severity="error", timeout=8)
+            return
+        self.app.call_from_thread(
+            self.app.notify, f"plan {pid} {res['status']}: {res['done']} done, {res['failed']} failed"
+            + (" — see the item notes for why" if res["failed"] else ""), timeout=10)
         self.app.call_from_thread(self.reload)
 
     def action_rollback(self) -> None:

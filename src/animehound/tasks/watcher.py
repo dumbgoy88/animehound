@@ -118,7 +118,11 @@ class Watcher:
             if not ids:
                 continue
             org.approve(pid, ids)
-            res = org.apply(pid, log=log)
+            try:
+                res = org.apply(pid, log=log)
+            except ValueError as e:      # e.g. the user is applying a plan right now
+                log(f"automation rule {rule.source}: {e}; will retry next time")
+                continue
             result["auto_applied"] += res["done"]
             log(f"automation rule {rule.source} -> {rule.destination}: plan {pid} applied {res['done']} "
                 f"({res['failed']} failed)")

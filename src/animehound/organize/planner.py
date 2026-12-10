@@ -71,6 +71,13 @@ def decade(year: int | None) -> str:
     return f"{year // 10 * 10}s" if year else "Unknown era"
 
 
+def _same_file(a: str, b: str) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 class Organizer:
     def __init__(self, db: Database, settings: Settings, torrents: TorrentManager | None = None):
         self.db = db
@@ -189,7 +196,39 @@ class Organizer:
                  summary.files, summary.releases, summary.by_op, summary.extra_bytes, summary.conflicts,
                  summary.blocked)
         self.db.execute("UPDATE plans SET summary=? WHERE id=?", (jdump(summary.__dict__), plan_id))
+        # only a full plan replaces earlier ones (the watcher makes narrow per-release plans)
+        carried = 0 if (opts.release_ids or opts.root_ids) else self._carry_over_decisions(plan_id, dest_root)
+        if carried:
+            _log.info("plan #%d: kept %d approve/reject decisions from earlier unapplied plans", plan_id, carried)
         return plan_id
+
+    def _carry_over_decisions(self, plan_id: int, dest_root: str) -> int:
+        """A new plan replaces earlier unapplied plans for the same destination.
+        Approve/reject decisions are kept for items that are planned identically
+        (same source, destination and operation, still conflict-free); the old
+        plans are marked 'cancelled' so only one plan is live."""
+        old = [r["id"] for r in self.db.query(
+            "SELECT id FROM plans WHERE id<? AND destination=? AND status IN ('draft','approved') ORDER BY id",
+            (plan_id, dest_root))]
+        if not old:
+            return 0
+        decided: dict[tuple, str] = {}
+        for pid in old:  # newer plans override older ones
+            for r in self.db.query("SELECT source_path, dest_path, operation, status FROM plan_items "
+                                   "WHERE plan_id=? AND status IN ('approved','rejected')", (pid,)):
+                decided[(r["source_path"], r["dest_path"], r["operation"])] = r["status"]
+        n = 0
+        with self.db.tx():
+            for it in self.db.query("SELECT id, source_path, dest_path, operation FROM plan_items "
+                                    "WHERE plan_id=? AND status='pending' AND conflict IS NULL", (plan_id,)):
+                st = decided.get((it["source_path"], it["dest_path"], it["operation"]))
+                if st:
+                    self.db.execute("UPDATE plan_items SET status=? WHERE id=?", (st, it["id"]))
+                    n += 1
+            self.db.execute(f"UPDATE plans SET status='cancelled' WHERE id IN ({','.join('?' * len(old))})", old)
+            if self.db.scalar("SELECT 1 FROM plan_items WHERE plan_id=? AND status='approved' LIMIT 1", (plan_id,)):
+                self.db.execute("UPDATE plans SET status='approved' WHERE id=?", (plan_id,))
+        return n
 
     def _plan_release(self, r, opts: PlanOptions, dest_root: str, template: str, windows_safe: bool,
                       per_anime: dict, planned: dict[str, int], summary: PlanSummary) -> list[dict]:
@@ -382,9 +421,26 @@ class Organizer:
     def apply(self, plan_id: int, *, cancel: Callable[[], bool] | None = None,
               progress: Callable[[int, int, str], None] | None = None,
               log: Callable[[str], None] | None = None) -> dict:
+        """Apply the approved items. Only one plan may be applied at a time (an
+        flock next to the database; released automatically if the process dies)."""
+        import fcntl
+        lock_path = (self.db.path if self.db.path != ":memory:" else "/tmp/animehound-memdb") + ".apply.lock"
+        lock = open(lock_path, "a")
+        try:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError("another plan is being applied right now; wait for it to finish") from None
+            return self._apply(plan_id, cancel=cancel, progress=progress, log=log)
+        finally:
+            lock.close()
+
+    def _apply(self, plan_id: int, *, cancel, progress, log) -> dict:
         plan = self.db.one("SELECT * FROM plans WHERE id=?", (plan_id,))
         if plan is None:
             raise ValueError("no such plan")
+        if plan["status"] == "cancelled":
+            raise ValueError(f"plan {plan_id} was replaced by a newer plan; apply that one instead")
         opts = PlanOptions.model_validate_json(plan["options"])
         items = self.db.query("SELECT * FROM plan_items WHERE plan_id=? AND status='approved' ORDER BY id",
                               (plan_id,))
@@ -429,6 +485,15 @@ class Organizer:
                     top = self._library_release_dir(plan["destination"], it["dest_path"], plan["template"])
                     organized_dirs[top] = it["anime_id"]
             except (FsOpError, UnsafeOperation, OSError, Exception) as e:  # noqa: BLE001 - journaled
+                if it["operation"] == "hardlink" and _same_file(it["source_path"], it["dest_path"]):
+                    # already linked (e.g. by an earlier plan): nothing to do, not a failure
+                    self.db.execute("UPDATE plan_items SET status='done', error=? WHERE id=?",
+                                    ("already in place (same file)", it["id"]))
+                    done += 1
+                    if it["anime_id"]:
+                        top = self._library_release_dir(plan["destination"], it["dest_path"], plan["template"])
+                        organized_dirs[top] = it["anime_id"]
+                    continue
                 failed += 1
                 self.db.execute("UPDATE plan_items SET status='failed', error=? WHERE id=?",
                                 (f"{type(e).__name__}: {e}"[:2000], it["id"]))

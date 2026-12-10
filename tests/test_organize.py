@@ -88,7 +88,11 @@ def test_collision_never_overwrites(db, settings, scanned):
     pid2 = org.create_plan(PlanOptions(destination=str(dest)))
     clash = next(i for i in org.items(pid2) if i["dest_path"] == first["dest_path"])
     assert clash["conflict"]
-    # even if forced through the executor, it refuses
+    # the older plan was replaced and can't be applied by accident...
+    with pytest.raises(ValueError, match="replaced"):
+        org.apply(pid)
+    # ...and even if forced through the executor, it refuses to overwrite
+    db.execute("UPDATE plans SET status='draft' WHERE id=?", (pid,))
     org.approve(pid)
     org.apply(pid)
     assert Path(first["dest_path"]).read_bytes() == b"precious user file"
@@ -231,3 +235,39 @@ def test_episode_list_keeps_bonus_separate(db, settings, tmp_path):
     main = episode_files(db, aid)
     assert [f["episode"] for f in main] == [1, 2, 3] and not any("Bonus" in f["path"] for f in main)
     assert len(episode_files(db, aid, include_extras=True)) == 6
+
+
+def test_new_plan_keeps_decisions(db, settings, scanned):
+    src, dest, _ = scanned
+    org = Organizer(db, settings)
+    pid = org.create_plan(PlanOptions(destination=str(dest)))
+    pend = [i for i in org.items(pid) if i["status"] == "pending"]
+    assert len(pend) >= 2
+    org.approve(pid, [pend[0]["id"]])
+    org.reject(pid, [pend[1]["id"]])
+    pid2 = org.create_plan(PlanOptions(destination=str(dest)))
+    by_src = {i["source_path"]: i["status"] for i in org.items(pid2)}
+    assert by_src[pend[0]["source_path"]] == "approved"
+    assert by_src[pend[1]["source_path"]] == "rejected"
+    assert all(by_src[i["source_path"]] == "pending" for i in pend[2:])
+    status = dict(db.query("SELECT id, status FROM plans WHERE id IN (?,?)", (pid, pid2)))
+    assert status == {pid: "cancelled", pid2: "approved"}
+
+
+def test_already_linked_counts_as_done_and_single_apply(db, settings, scanned):
+    import fcntl
+    src, dest, _ = scanned
+    org = Organizer(db, settings)
+    pid = org.create_plan(PlanOptions(destination=str(dest)))
+    org.approve(pid, safe_only=True)
+    first = next(i for i in org.items(pid) if i["status"] == "approved")
+    Path(first["dest_path"]).parent.mkdir(parents=True, exist_ok=True)
+    os.link(first["source_path"], first["dest_path"])       # linked by someone else already
+    with open(db.path + ".apply.lock", "a") as held:          # another apply is running
+        fcntl.flock(held, fcntl.LOCK_EX)
+        with pytest.raises(ValueError, match="another plan"):
+            org.apply(pid)
+    res = org.apply(pid)
+    assert res["failed"] == 0
+    it = next(i for i in org.items(pid) if i["id"] == first["id"])
+    assert it["status"] == "done" and "already in place" in it["error"]
