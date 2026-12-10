@@ -271,3 +271,17 @@ def test_already_linked_counts_as_done_and_single_apply(db, settings, scanned):
     assert res["failed"] == 0
     it = next(i for i in org.items(pid) if i["id"] == first["id"])
     assert it["status"] == "done" and "already in place" in it["error"]
+
+
+def test_confident_probable_releases_are_planned(db, settings, scanned):
+    src, dest, _ = scanned
+    org = Organizer(db, settings)
+    rid = db.scalar("SELECT id FROM releases WHERE auto_class='anime' AND user_class IS NULL LIMIT 1")
+    db.execute("UPDATE releases SET auto_class='probable', auto_confidence=0.85 WHERE id=?", (rid,))
+    off = org.create_plan(PlanOptions(destination=str(dest)))
+    assert not [i for i in org.items(off) if i["release_id"] == rid]
+    on = org.create_plan(PlanOptions(destination=str(dest), probable_min_confidence=0.8))
+    mine = [i for i in org.items(on) if i["release_id"] == rid]
+    assert mine and "probable match" in mine[0]["warnings"]
+    hi = org.create_plan(PlanOptions(destination=str(dest), probable_min_confidence=0.9))
+    assert not [i for i in org.items(hi) if i["release_id"] == rid]

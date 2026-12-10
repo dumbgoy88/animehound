@@ -1121,7 +1121,8 @@ class OrganizePane(ListPane):
         try:
             self.plan_id = core.organizer().create_plan(PlanOptions(
                 destination=dest, template=self.query_one("#org-tpl", Select).value,
-                strategy=self.query_one("#org-strategy", Select).value))
+                strategy=self.query_one("#org-strategy", Select).value,
+                probable_min_confidence=core.settings.organization.probable_min_confidence))
         except ValueError as e:
             self.app.notify(str(e), severity="error")
             return
@@ -1141,11 +1142,12 @@ class OrganizePane(ListPane):
         items = org.items(self.plan_id)
         s = org.summary(self.plan_id)
         opts = json.loads(core.db.scalar("SELECT options FROM plans WHERE id=?", (self.plan_id,)) or "{}")
-        allowed = set(opts.get("include_classes", ["anime"]))
-        cls_now = {r[0]: r[1] for r in core.db.query(
-            "SELECT i.release_id, coalesce(r.user_class, r.auto_class) FROM plan_items i JOIN releases r "
-            "ON r.id=i.release_id WHERE i.plan_id=? GROUP BY i.release_id", (self.plan_id,))}
-        stale = {rid for rid, c in cls_now.items() if c not in allowed}
+        from ..organize.planner import PlanOptions as _PO
+        po = _PO.model_validate(opts) if opts else None
+        cls_now = {r[0]: (r[1], r[2]) for r in core.db.query(
+            "SELECT i.release_id, coalesce(r.user_class, r.auto_class), r.auto_confidence FROM plan_items i "
+            "JOIN releases r ON r.id=i.release_id WHERE i.plan_id=? GROUP BY i.release_id", (self.plan_id,))}
+        stale = {rid for rid, (c, conf) in cls_now.items() if po and not po.allows(c, conf)}
         for i in items:
             if i["release_id"] in stale and i["status"] in ("pending", "approved"):
                 i["status"] = "stale"

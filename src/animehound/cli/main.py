@@ -230,7 +230,8 @@ def cmd_organize(app: App, a) -> int:
                        strategy=a.strategy or app.settings.organization.strategy,
                        rename_files=a.rename, naming_convention=a.naming or app.settings.organization.naming_convention,
                        include_classes=["anime", "probable"] if a.include_probable else ["anime"],
-                       verify_hash=a.verify_hash)
+                       verify_hash=a.verify_hash,
+                       probable_min_confidence=app.settings.organization.probable_min_confidence)
     pid = org.create_plan(opts)
     items = org.items(pid)
     s = org.summary(pid)

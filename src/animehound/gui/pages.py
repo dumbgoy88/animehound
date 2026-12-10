@@ -802,7 +802,8 @@ class OrganizePage(Page):
             self.plan_id = self.core.organizer().create_plan(PlanOptions(
                 destination=dest, template=self.tpl.currentText(), strategy=self.strategy.currentText(),
                 include_classes=["anime", "probable"] if self.probable.isChecked() else ["anime"],
-                rename_files=self.rename.isChecked()))
+                rename_files=self.rename.isChecked(),
+                probable_min_confidence=self.core.settings.organization.probable_min_confidence))
         except ValueError as e:
             QMessageBox.warning(self, "Plan", str(e))
             return

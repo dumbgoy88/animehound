@@ -46,6 +46,12 @@ class PlanOptions(BaseModel):
     include_extras: bool = True
     verify_hash: bool = False
     windows_safe: bool | None = None        # None = detect from destination filesystem
+    probable_min_confidence: float | None = None   # also include 'probable' releases at/above this
+
+    def allows(self, cls: str | None, confidence: float | None) -> bool:
+        return cls in self.include_classes or (
+            cls == "probable" and self.probable_min_confidence is not None
+            and (confidence or 0) >= self.probable_min_confidence)
 
 
 @dataclass
@@ -143,9 +149,12 @@ class Organizer:
             m = mount_for(dest_root)
             windows_safe = bool(m and m.fstype in {"ntfs", "ntfs3", "fuseblk", "vfat", "exfat", "cifs", "smb3"})
 
-        where = ["r.status='present'", "coalesce(r.user_class, r.auto_class) IN (%s)" %
-                 ",".join("?" * len(opts.include_classes))]
+        cls_sql = "coalesce(r.user_class, r.auto_class) IN (%s)" % ",".join("?" * len(opts.include_classes))
         params: list = list(opts.include_classes)
+        if opts.probable_min_confidence is not None and "probable" not in opts.include_classes:
+            cls_sql = f"({cls_sql} OR (r.user_class IS NULL AND r.auto_class='probable' AND r.auto_confidence>=?))"
+            params.append(opts.probable_min_confidence)
+        where = ["r.status='present'", cls_sql]
         if opts.release_ids:
             where.append("r.id IN (%s)" % ",".join("?" * len(opts.release_ids)))
             params += opts.release_ids
@@ -243,6 +252,8 @@ class Organizer:
                 wanted.append(f)
         out: list[dict] = []
         base_warn: list[str] = []
+        if r["eff_class"] == "probable":
+            base_warn.append(f"probable match ({r['auto_confidence']:.2f}) — not reviewed yet")
         if not wanted:
             return out
         if aid is None and template:
@@ -449,14 +460,14 @@ class Organizer:
         ex = Executor(self.db, dest_root=plan["destination"], verify_hash=opts.verify_hash, cancel=cancel)
         done = failed = 0
         organized_dirs: dict[str, int] = {}
-        allowed = set(opts.include_classes)
         for i, it in enumerate(items):
             if cancel and cancel():
                 break
             if it["release_id"] is not None and it["operation"] != "relocate":
-                cls = self.db.scalar("SELECT coalesce(user_class, auto_class) FROM releases WHERE id=?",
-                                     (it["release_id"],))
-                if cls not in allowed:
+                row = self.db.one("SELECT coalesce(user_class, auto_class) c, auto_confidence FROM releases "
+                                  "WHERE id=?", (it["release_id"],))
+                cls = row["c"] if row else None
+                if not opts.allows(cls, row["auto_confidence"] if row else None):
                     self.db.execute("UPDATE plan_items SET status='skipped', error=? WHERE id=?",
                                     (f"release is now classified '{cls}' (changed after planning)", it["id"]))
                     _log.info("skipped %s: reclassified as %s after planning", it["source_path"], cls)

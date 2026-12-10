@@ -110,6 +110,7 @@ class OrganizationSettings(BaseModel):
     verify_hash: bool = False
     naming_convention: Literal["plain", "jellyfin", "plex", "kodi"] = "plain"
     max_copy_bytes_without_confirm: int = 2 * 1024**3
+    probable_min_confidence: float | None = 0.8   # organize 'probable' releases this sure (None = never)
 
 
 class AutomationRule(BaseModel):
