@@ -151,6 +151,10 @@ class TitleMatcher:
         elif fmt:
             # gentle prior toward main entries over recaps/specials/music
             score += {"TV": 0.02, "MOVIE": 0.01, "SPECIAL": -0.03, "MUSIC": -0.05}.get(fmt, 0)
+            if pr.is_collection and score >= 0.9:
+                # "Complete", "+ OVA", "2006+2009": a collection is anchored on its main series
+                # (only as a tie-breaker between strong title matches)
+                score += {"TV": 0.04, "SPECIAL": -0.03, "OVA": -0.02, "MOVIE": -0.02, "MUSIC": -0.04}.get(fmt, 0)
             if pr.episode and pr.episode > 1 and fmt == "MOVIE":
                 score -= 0.06
         low = (matched_title + " | " + (meta.get("title") or "")).lower()

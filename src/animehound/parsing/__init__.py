@@ -38,6 +38,11 @@ _SCENE = re.compile(r"^[\w'&-]+(?:\.[\w'&-]+){3,}$")
 _SXXEXX = re.compile(r"\bS(\d{1,2})[ ._-]?E(\d{1,4})(?:[-E](\d{1,4}))?\b", re.I)
 _EP_RANGE = re.compile(r"(?<![\w.])(\d{1,4})\s*[-~～]\s*(\d{1,4})(?![\w.])")
 _YEAR = re.compile(r"(?<!\d)(19[4-9]\d|20[0-4]\d)(?!\d)")
+_ADDON_WORDS = r"(?:OVAs?|OADs?|OAVs?|Extras?|Specials?|SPs?|Movies?|Films?|Bonus)"
+_ADDON = re.compile(rf"\+\s*(?:the\s+)?{_ADDON_WORDS}\b", re.I)
+_TRAILING_ADDON = re.compile(rf"(?:\s*\+?\s*\b{_ADDON_WORDS}\b)+\s*$", re.I)
+_YEAR_LIST = re.compile(r"(?<!\d)(19[4-9]\d|20[0-4]\d)(?:\s*\+\s*(?:19[4-9]\d|20[0-4]\d))+(?!\d)")
+_COLLECTION = re.compile(r"\b(complete(?: series| collection)?|collection|batch)\b", re.I)
 _BRACKETS = re.compile(r"\[[^\]]*\]|\([^)]*\)|\{[^}]*\}|【[^】]*】")
 _TECH = re.compile(
     r"\b(?:\d{3,4}p|\d{3,4}x\d{3,4}|x26[45]|h\.?26[45]|hevc|avc|av1|10.?bit|8.?bit|hi10p?|"
@@ -90,6 +95,7 @@ class ParsedRelease(BaseModel):
     version: int | None = None
     format_hint: str | None = None   # MOVIE OVA ONA SPECIAL TV MUSIC
     is_batch: bool = False
+    is_collection: bool = False      # "Complete", "+ OVA", "2006+2009+Movie": anchored on the main series
     is_scene_style: bool = False
     is_extra: bool = False           # NCOP/NCED/menus/extras directory
     has_bracket_group: bool = False
@@ -246,6 +252,21 @@ def parse_name(name: str, *, is_dir: bool = False) -> ParsedRelease:
         ym = re.search(r"\((19[4-9]\d|20[0-4]\d)\s*[-–]", name)
         if ym:
             pr.year = int(ym.group(1))
+    # Collections: "Show + OVA", "Show (Ep 01-12 + Extras)", "Show 2006+2009+Movie", "(Complete)".
+    # The add-ons are not part of the title and must not turn the release into an OVA/movie.
+    addon = bool(_ADDON.search(name))
+    ylist = _YEAR_LIST.search(name)
+    if addon or ylist or _COLLECTION.search(name):
+        pr.is_batch = pr.is_batch or is_dir
+        pr.is_collection = True
+    if ylist:
+        pr.year = int(ylist.group(1))
+    if addon or ylist:
+        cands = [_TRAILING_ADDON.sub("", _YEAR_LIST.sub(" ", c)).strip(" -+") for c in cands]
+        cands = [re.sub(r"\s*\bS\d{1,2}(?:\s*[-–]\s*S\d{1,2})?$", "", c, flags=re.I).strip() for c in cands]
+        cands = [c for c in cands if not _TRAILING_ADDON.search(c)] or cands
+        if pr.format_hint in ("OVA", "SPECIAL", "MOVIE"):
+            pr.format_hint = None
     cands = [c for c in dict.fromkeys(c.strip() for c in cands) if c and not c.isdigit()]
     pr.title_candidates = cands
     pr.title = cands[0] if cands else None

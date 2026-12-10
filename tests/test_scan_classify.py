@@ -171,3 +171,33 @@ def test_not_anime_applies_to_same_match_and_plans_skip_it(db, settings, tmp_pat
     assert res["done"] == 0 and not list(dest.rglob("*.mkv"))
     sc.scan(force=True)   # rule persists for future scans
     assert {r[0] for r in db.query("SELECT coalesce(user_class, auto_class) FROM releases")} == {"non_anime"}
+
+
+@pytest.mark.parametrize("name,title,year,coll", [
+    ("[Group] Sample Show 2006+2009+Movie [1080p BD][AV1]", "Sample Show", 2006, True),
+    ("Sample Comedy S01-S03+OVA 1080p Dual Audio BDRip 10 bits x265", "Sample Comedy", None, True),
+    ("[Group] Short! + Extras [BD 1920x1080 x265 10Bit AC3]", "Short!", None, True),
+    ("[Group] Metal Band Story [BD 1080p] [FLAC]", "Metal Band Story", None, False),
+])
+def test_collection_names(name, title, year, coll):
+    from animehound.parsing import parse_name
+    p = parse_name(name, is_dir=True)
+    assert p.title == title and p.year == year and p.is_collection is coll
+    assert p.format_hint not in ("OVA", "MOVIE", "SPECIAL")
+
+
+def test_anime_sources_and_games():
+    from animehound.classify import ReleaseFacts, classify, composition_category
+    from animehound.config import ClassificationPolicy
+    from animehound.parsing import parse_name
+    game = ReleaseFacts(path="/x/SomeGame", name="SomeGame", parsed=parse_name("SomeGame", is_dir=True),
+                        video_count=8, software_count=200, audio_count=50000, image_count=10000)
+    assert composition_category(game) == "software"
+    bd = ReleaseFacts(path="/x/s", name="s", parsed=parse_name("s", is_dir=True), video_count=12, image_count=300)
+    assert composition_category(bd) is None
+    n = "Sample.Show.S01E04.1080p.CR.WEB-DL.AAC2.0.H.264-GRP.mkv"
+    v = classify(ReleaseFacts(path=n, name=n, parsed=parse_name(n), video_count=1), [], {}, ClassificationPolicy())
+    assert any("streaming source" in r for r in v.reasons)
+    n = "Some.Western.Movie.2016.1080p.BluRay.H264.AAC-GRP[TGx]"
+    v = classify(ReleaseFacts(path=n, name=n, parsed=parse_name(n), video_count=1), [], {}, ClassificationPolicy())
+    assert v.cls == "non_anime"

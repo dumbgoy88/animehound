@@ -42,6 +42,18 @@ KNOWN_FANSUB_GROUPS = {
 
 _LIVE_ACTION_WORDS = {"JAPANESE", "KOREAN", "CHINESE"}
 
+# Streaming sources / tags that (almost) only carry anime. Matched as whole tokens.
+_ANIME_SOURCES = re.compile(r"(?<![A-Za-z])(CR|ADN|BILI|B-Global|HIDI|HIDIVE|FUNi|FUNIMATION|ABEMA)"
+                            r"(?=[ ._\])-]+WEB|[ ._])", re.I)
+_JPN_AUDIO = re.compile(r"(?<![A-Za-z])JPN(?![A-Za-z])")
+# scene groups that release (nearly) only anime
+_ANIME_SCENE_GROUPS = {"yurasuka", "iahd", "anihls", "animekaizoku", "smol", "dkb", "hr-sr", "kawaiika",
+                       "hi10", "ctr", "anime-time", "aniflix"}
+# general movie/TV groups: a weak catalog match with one of these is usually not anime
+_WESTERN_GROUPS = re.compile(r"\b(YTS(?:\.[A-Z]{2,3})?|YIFY|RARBG|PSA|Pahe(?:\.in)?|ShAaNiG|GalaxyRG|TGx|EZTVx?)\b",
+                             re.I)
+_SCENE_GROUP = re.compile(r"-([A-Za-z0-9]+)(?:\.(?:mkv|mp4|avi|m2ts))?$", re.I)
+
 
 @dataclass
 class ReleaseFacts:
@@ -76,6 +88,11 @@ def _sigmoid(x: float) -> float:
 def composition_category(f: ReleaseFacts) -> str | None:
     """Category decided purely by file types, or None if video is present."""
     if f.video_count > 0:
+        # Games / visual novels ship cutscene videos next to executables and
+        # thousands of assets: a few videos don't make it an anime release.
+        assets = f.audio_count + f.image_count + f.document_count
+        if f.software_count >= 3 and f.video_count <= f.software_count and assets > 20 * f.video_count:
+            return "software"
         return None
     counts = {"music": f.audio_count, "software": f.software_count,
               "document": f.document_count, "image": f.image_count, "archive": f.archive_count}
@@ -95,7 +112,9 @@ def classify(facts: ReleaseFacts, matches: list[MatchCandidate],
     comp = composition_category(facts)
     if comp is not None:
         return Classification(NON_ANIME, 0.95, None, comp,
-                              [f"no video files ({comp} content)"], cand_dump)
+                              [f"no video files ({comp} content)" if facts.video_count == 0 else
+                               f"software/game: {facts.software_count} programs and {facts.video_count} "
+                               f"cutscene-like videos among many assets"], cand_dump)
 
     score = 0.0
     top = matches[0] if matches else None
@@ -152,6 +171,17 @@ def classify(facts: ReleaseFacts, matches: list[MatchCandidate],
     if pr.is_scene_style:
         score -= 0.8
         reasons.append("scene-style naming (common for non-anime)")
+    raw = facts.name
+    scene_group = (_SCENE_GROUP.search(raw).group(1).lower() if _SCENE_GROUP.search(raw) else "")
+    if _ANIME_SOURCES.search(raw) or _JPN_AUDIO.search(raw):
+        score += 1.2
+        reasons.append("anime streaming source / Japanese audio tag (CR, ADN, BILI, HIDIVE, JPN…)")
+    elif scene_group in _ANIME_SCENE_GROUPS or group in _ANIME_SCENE_GROUPS:
+        score += 1.0
+        reasons.append(f"anime-focused release group '{scene_group or group}'")
+    if _WESTERN_GROUPS.search(raw) and s < 0.97:
+        score -= 1.2
+        reasons.append("general movie/TV release group (YTS, RARBG…)")
     lw = set(pr.language_words) & _LIVE_ACTION_WORDS
     if lw:
         score -= 0.7
