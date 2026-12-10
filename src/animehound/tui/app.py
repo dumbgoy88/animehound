@@ -19,8 +19,8 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import (Button, DataTable, Footer, Header, Input, Label, Markdown, RichLog, Select,
-                             Static, TabbedContent, TabPane)
+from textual.widgets import (Button, DataTable, Footer, Header, Input, Label, Markdown, ProgressBar, RichLog,
+                             Select, Static, TabbedContent, TabPane)
 
 from ..core import App as Core
 
@@ -43,6 +43,9 @@ DataTable > .datatable--cursor {{ background: #3b3150; }}
 .cover {{ width: 24; height: 16; margin: 0 1 1 0; }}
 #rate-banner {{ height: 1; padding: 0 1; background: #2c2438; }}
 #side {{ width: 46%; border-left: tall {LAV}; padding: 0 1; }}
+#org-progress-row {{ height: 1; display: none; }}
+#org-progress {{ width: 42; }}
+#org-progress-text {{ width: 1fr; }}
 #detail:focus, #side:focus {{ border-left: tall {PINK}; background: #20202c; }}
 .bar {{ height: auto; padding: 0 1; }}
 .bar Input {{ width: 1fr; }}
@@ -1075,6 +1078,9 @@ class OrganizePane(ListPane):
             yield Select([(x, x) for x in ("auto", "hardlink", "reflink", "copy", "symlink", "catalog", "move")],
                          value="auto", id="org-strategy", allow_blank=False)
         yield Static("", id="org-summary")
+        with Horizontal(id="org-progress-row"):
+            yield ProgressBar(id="org-progress", show_eta=False)
+            yield Static("", id="org-progress-text")
         with Horizontal():
             yield PaneTable(cursor_type="row", zebra_stripes=True)
             yield VerticalScroll(Static("", id="org-item"), Static("", id="org-tree"), id="side")
@@ -1237,8 +1243,20 @@ class OrganizePane(ListPane):
             self.after_bulk()
             self.reload()
 
+    _applying = False
+    _stop_apply = False
+
     def action_apply(self) -> None:
         if not self.plan_id:
+            return
+        if self._applying:
+            def stop(ok: bool | None) -> None:
+                if ok:
+                    self._stop_apply = True
+                    self.app.notify("stopping…")
+            self.app.push_screen(Confirm("An apply is running. Stop it now?\n\nEverything done so far stays done "
+                                         "(and can be rolled back). A file in the middle of copying is discarded "
+                                         "and stays approved, so the next ctrl+x continues where this stopped."), stop)
             return
         core = self.app.core
         n = core.db.scalar("SELECT count(*) FROM plan_items WHERE plan_id=? AND status='approved'", (self.plan_id,))
@@ -1258,14 +1276,49 @@ class OrganizePane(ListPane):
                                      f"Additional storage: {human(extra)}\nEvery operation is journaled and can be "
                                      f"rolled back."), go)
 
-    @work(thread=True, exclusive=True)
+    def _progress_show(self, total: int, show: bool = True) -> None:
+        self.query_one("#org-progress-row").display = show
+        if show:
+            self.query_one("#org-progress", ProgressBar).update(total=total, progress=0)
+
+    def _progress_update(self, i: int, total: int, done_b: int, total_b: int, speed: float, path: str) -> None:
+        self.query_one("#org-progress", ProgressBar).update(total=total, progress=i)
+        eta = (total_b - done_b) / speed if speed > 0 else None
+        eta_s = (f"{int(eta // 3600)}h{int(eta % 3600 // 60):02d}m" if eta and eta >= 3600 else
+                 f"{int(eta // 60)}m{int(eta % 60):02d}s" if eta is not None else "…")
+        self.query_one("#org-progress-text", Static).update(
+            f" [b]{i}/{total}[/b] files · {human(done_b)} / {human(total_b)} · {human(int(speed))}/s · ETA {eta_s}"
+            f"  [dim]{os.path.basename(path)[:70]}[/dim]  [dim](ctrl+x to stop)[/dim]")
+
+    @work(thread=True)
     def run_apply(self) -> None:
+        import time as _t
         core, pid = self.app.core, self.plan_id
+        sizes = [r[0] or 0 for r in core.db.query(
+            "SELECT size FROM plan_items WHERE plan_id=? AND status='approved' ORDER BY id", (pid,))]
+        cum = [0]
+        for x in sizes:
+            cum.append(cum[-1] + x)
+        total_b, start, last = cum[-1], _t.monotonic(), [0.0]
+
+        def progress(i: int, total: int, path: str) -> None:
+            now = _t.monotonic()
+            if now - last[0] < 0.25 and i:
+                return
+            last[0] = now
+            done_b = cum[min(i, len(cum) - 1)]
+            self.app.call_from_thread(self._progress_update, i, total, done_b, total_b,
+                                      done_b / max(now - start, 1e-6), path)
+        self._applying, self._stop_apply = True, False
+        self.app.call_from_thread(self._progress_show, len(sizes))
         try:
-            res = core.organizer().apply(pid)
+            res = core.organizer().apply(pid, progress=progress, cancel=lambda: self._stop_apply)
         except ValueError as e:
             self.app.call_from_thread(self.app.notify, str(e), severity="error", timeout=8)
             return
+        finally:
+            self._applying = False
+            self.app.call_from_thread(self._progress_show, 0, False)
         self.app.call_from_thread(
             self.app.notify, f"plan {pid} {res['status']}: {res['done']} done, {res['failed']} failed"
             + (" — see the item notes for why" if res["failed"] else ""), timeout=10)

@@ -485,6 +485,8 @@ class Organizer:
                     top = self._library_release_dir(plan["destination"], it["dest_path"], plan["template"])
                     organized_dirs[top] = it["anime_id"]
             except (FsOpError, UnsafeOperation, OSError, Exception) as e:  # noqa: BLE001 - journaled
+                if cancel and cancel() and "cancelled" in str(e):
+                    break   # interrupted mid-copy: temp file removed, item stays approved for next time
                 if it["operation"] == "hardlink" and _same_file(it["source_path"], it["dest_path"]):
                     # already linked (e.g. by an earlier plan): nothing to do, not a failure
                     self.db.execute("UPDATE plan_items SET status='done', error=? WHERE id=?",
