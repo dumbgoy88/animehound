@@ -34,7 +34,13 @@ class App:
         db = open_db(self.paths)
         # Resolve any operations interrupted by a crash before doing anything else.
         from .fsops import recover_interrupted
-        msgs = recover_interrupted(db)
+        from .organize.planner import apply_running
+        msgs: list[str] = []
+        if not apply_running(db):   # never "recover" the in-flight work of another process
+            msgs = recover_interrupted(db)
+            stale = db.execute("UPDATE plans SET status='partial' WHERE status='applying'").rowcount
+            if stale:
+                msgs.append(f"{stale} plan(s) were interrupted while applying (marked partial; press ctrl+x to resume)")
         if msgs:
             logging.getLogger("animehound.recovery").warning("; ".join(msgs))
             db.kv_set("recovery.last_messages", msgs)

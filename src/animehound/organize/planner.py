@@ -77,6 +77,22 @@ def decade(year: int | None) -> str:
     return f"{year // 10 * 10}s" if year else "Unknown era"
 
 
+def apply_lock_path(db: Database) -> str:
+    return (db.path if db.path != ":memory:" else "/tmp/animehound-memdb") + ".apply.lock"
+
+
+def apply_running(db: Database) -> bool:
+    """True if some process is applying a plan right now (holds the apply flock)."""
+    import fcntl
+    with open(apply_lock_path(db), "a") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(fh, fcntl.LOCK_UN)
+        return False
+
+
 def _same_file(a: str, b: str) -> bool:
     try:
         return os.path.samefile(a, b)
@@ -435,8 +451,7 @@ class Organizer:
         """Apply the approved items. Only one plan may be applied at a time (an
         flock next to the database; released automatically if the process dies)."""
         import fcntl
-        lock_path = (self.db.path if self.db.path != ":memory:" else "/tmp/animehound-memdb") + ".apply.lock"
-        lock = open(lock_path, "a")
+        lock = open(apply_lock_path(self.db), "a")
         try:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

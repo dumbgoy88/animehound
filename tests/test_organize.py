@@ -285,3 +285,33 @@ def test_confident_probable_releases_are_planned(db, settings, scanned):
     assert mine and "probable match" in mine[0]["warnings"]
     hi = org.create_plan(PlanOptions(destination=str(dest), probable_min_confidence=0.9))
     assert not [i for i in org.items(hi) if i["release_id"] == rid]
+
+
+def test_startup_recovery_respects_running_apply(tmp_path, monkeypatch):
+    import fcntl
+    monkeypatch.setenv("ANIMEHOUND_HOME", str(tmp_path / "home"))
+    from animehound.core import App
+    from animehound.organize.planner import apply_lock_path
+    a = App()
+    a.db.execute("INSERT INTO plans(created_at, status, destination, template, strategy) VALUES (0,'applying','/x','t','auto')")
+    with open(apply_lock_path(a.db), "a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        assert App().db.scalar("SELECT status FROM plans") == "applying"   # someone is applying: untouched
+    assert App().db.scalar("SELECT status FROM plans") == "partial"         # nobody is: stale, marked partial
+
+
+def test_rollback_prunes_only_empty_folders(db, settings, scanned):
+    src, dest, _ = scanned
+    org = Organizer(db, settings)
+    pid = org.create_plan(PlanOptions(destination=str(dest)))
+    org.approve(pid, safe_only=True)
+    org.apply(pid)
+    done = [i for i in org.items(pid) if i["status"] == "done"]
+    keep_dir = Path(done[0]["dest_path"]).parent
+    (keep_dir / "my notes.txt").write_text("mine")                  # user added a file afterwards
+    db.execute("DELETE FROM op_journal WHERE op='mkdir'")            # dirs not journaled (e.g. made by another plan)
+    rollback(db, plan_id=pid)
+    assert (keep_dir / "my notes.txt").read_text() == "mine"         # folder with content survives
+    assert dest.exists()                                             # the destination root itself is never removed
+    left = [p for p in dest.rglob("*") if p.is_dir() and not any(p.iterdir())]
+    assert not left                                                  # no empty folders left behind

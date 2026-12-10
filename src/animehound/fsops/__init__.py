@@ -659,7 +659,28 @@ def rollback(db: Database, *, plan_id: int | None = None, batch: str | None = No
             if not dry_run:
                 db.execute("UPDATE op_journal SET state='rollback_failed', error=? WHERE id=?",
                            (str(e), r["id"]))
+    if not dry_run:
+        _prune_empty_parents(db, [r for r in rows if r["dest"]], res)
     return res
+
+
+def _prune_empty_parents(db: Database, rows, res: "RollbackResult") -> None:
+    """Remove folders a rolled-back plan left empty, never above the plan's
+    destination root and never a folder that still contains anything."""
+    roots = {r["plan_id"]: db.scalar("SELECT destination FROM plans WHERE id=?", (r["plan_id"],))
+             for r in rows if r["plan_id"] is not None}
+    for r in rows:
+        root = roots.get(r["plan_id"])
+        if not root:
+            continue
+        d = os.path.dirname(r["dest"])
+        while d != root and path_is_within(d, root):
+            try:
+                os.rmdir(d)              # fails (and stops) unless the directory is empty
+            except OSError:
+                break
+            res.messages.append(f"removed empty folder {d}")
+            d = os.path.dirname(d)
 
 
 def _rollback_one(r, dry_run: bool) -> str:
