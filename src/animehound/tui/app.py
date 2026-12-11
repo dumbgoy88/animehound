@@ -1,6 +1,6 @@
 """AnimeHound TUI (Textual). Keyboard-first; works in any terminal.
 
-Global keys: 1-7 switch screens, ? help, q quit. Lists use j/k, g/G,
+Global keys: 1-7 switch screens, ? help, q quit. Lists use j/k, g/G (home/end),
 space to select, and act on the selection (or the cursor row when nothing
 is selected).
 """
@@ -67,7 +67,7 @@ HELP = """
 **Global**: `1`/`F1` Dashboard · `2`/`F2` Library · `3`/`F3` Review · `4`/`F4` Organize · `5`/`F5` Discover · `6`/`F6` Duplicates · `7`/`F7` History · `?` help · `q` quit
 
 
-**Lists**: `j/k` move · `g/G` top/bottom · `space` select · `ctrl+a` select all visible · `/` search · `esc` clear selection
+**Lists**: `j/k` move · `g/G` or `home/end` top/bottom · `space` select · `ctrl+a` select all visible · `/` search · `esc` clear selection
 `tab` jump between list and right-hand pane · `→` / `←` go to the right pane / back to the list (scroll the pane with arrows/PgUp/PgDn)
 
 **Library**: `r` then `1-9`/`0` rate (0 = 10; `r -` clears) · `f` favourite · `w` completed · `p` plan to watch · `d` dropped
@@ -240,7 +240,7 @@ class CatalogPicker(ModalScreen[int | None]):
         with Vertical(classes="modal"):
             yield Label("Search catalog (enter to search, select a row with enter)")
             yield Input(value=self.q, id="q")
-            yield DataTable(id="res", cursor_type="row")
+            yield RowTable(id="res", cursor_type="row")
 
     def on_mount(self) -> None:
         t = self.query_one(DataTable)
@@ -284,7 +284,7 @@ class EpisodePicker(ModalScreen):
         with Vertical(classes="modal", id="ep-modal"):
             yield Static(f"[b {PINK}]{self.title_}[/]  [dim]enter play · a play from here (playlist) · "
                          f"w watched · x extras · esc close[/dim]")
-            yield DataTable(cursor_type="row", zebra_stripes=True, id="ep-table")
+            yield RowTable(cursor_type="row", zebra_stripes=True, id="ep-table")
 
     def on_mount(self) -> None:
         self.query_one("#ep-modal").styles.width = "90%"
@@ -514,7 +514,7 @@ class DownloadsScreen(ModalScreen):
         with Vertical(classes="modal", id="dl-modal"):
             yield Static("[b]Downloads[/b]  [dim]c cancel selected XDCC · esc close · torrents continue in your "
                          "client[/dim]")
-            yield DataTable(cursor_type="row", zebra_stripes=True, id="dl-table")
+            yield RowTable(cursor_type="row", zebra_stripes=True, id="dl-table")
 
     def on_mount(self) -> None:
         m = self.query_one("#dl-modal")
@@ -567,7 +567,23 @@ class HelpScreen(ModalScreen):
 
 # ---------------------------------------------------------------- base list
 
-class PaneTable(DataTable):
+class RowTable(DataTable):
+    """DataTable where Home/End jump to the first/last row (Textual's default
+    scrolls sideways to the first/last column, which is never what you want here)."""
+
+    BINDINGS = [Binding("home,ctrl+home", "first_row", "Top", show=False),
+                Binding("end,ctrl+end", "last_row", "Bottom", show=False)]
+
+    def action_first_row(self) -> None:
+        if self.row_count:
+            self.move_cursor(row=0)
+
+    def action_last_row(self) -> None:
+        if self.row_count:
+            self.move_cursor(row=self.row_count - 1)
+
+
+class PaneTable(RowTable):
     """Row table whose → key jumps to the pane on the right (rows have no columns to move through)."""
 
     def action_cursor_right(self) -> None:
@@ -1595,7 +1611,7 @@ class DiscoverPane(ListPane):
 class DuplicatesPane(Vertical):
     def compose(self) -> ComposeResult:
         yield Static("[b]Duplicate releases[/b] (report only — nothing is deleted)  [dim]press r to refresh[/dim]")
-        yield DataTable(cursor_type="row", zebra_stripes=True)
+        yield RowTable(cursor_type="row", zebra_stripes=True)
 
     BINDINGS = [Binding("r", "reload", "Refresh")]
 
@@ -1619,7 +1635,7 @@ class HistoryPane(Vertical):
 
     def compose(self) -> ComposeResult:
         yield Static("[b]Organization plans & operation journal[/b]  (rollback: open the plan in Organize, press u)")
-        yield DataTable(cursor_type="row", zebra_stripes=True)
+        yield RowTable(cursor_type="row", zebra_stripes=True)
 
     def on_mount(self) -> None:
         self.query_one(DataTable).add_columns("plan", "status", "destination", "strategy", "items", "done", "failed",

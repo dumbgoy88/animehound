@@ -54,6 +54,11 @@ async def test_apply_shows_progress(tmp_path, monkeypatch):
         assert pane.table.row_count == len(todo)          # done/skipped items are hidden by default
         await pilot.press("v")
         assert pane.table.row_count == len(items)         # v shows everything
+        pane.table.focus()
+        await pilot.press("end")
+        assert pane.table.cursor_row == pane.table.row_count - 1   # End: last row
+        await pilot.press("home")
+        assert pane.table.cursor_row == 0                           # Home: first row
         await pilot.press("v")
         assert pane.table.row_count == len(todo)
     assert seen and seen[0][1] > 0                       # i/total shown
