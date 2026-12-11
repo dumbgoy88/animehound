@@ -102,7 +102,8 @@ animehound rollback --plan-id N
 Replace `N` with the reported ID. `--approve-safe` approves pending conflict-free hardlinks, reflinks, symlinks, and catalog items. Use `--approve-all` to include other eligible operations, including copies, moves, and relocation. The CLI asks for confirmation before applying approved items. Use the TUI or GUI to approve selected items. The executor checks source identity and destination safety, journals its intent before writing, and refuses overwrites. Rollback previews eligible entries and checks file identities before undoing them. It leaves changed destinations and other unsafe entries alone. Rollback can also target `--batch`.
 
 > **TUI Organize** `n` new plan · `A` approve safe (hardlink/reflink/symlink) · `a` approve selected · `r` reject selected
-> `ctrl+x` apply approved (asks to confirm) · `u` rollback this plan
+> `ctrl+x` apply approved (asks to confirm) · `u` rollback this plan · `v` toggle between what's left to do
+> (pending, approved, failed; the default) and every item, including done, skipped, blocked and rejected
 
 ## Watch incoming downloads
 

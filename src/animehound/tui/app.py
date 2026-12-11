@@ -1114,8 +1114,15 @@ class OrganizePane(ListPane):
         Binding("Y", "approve_all", "Approve ALL"),
         Binding("a", "approve_sel", "Approve sel"), Binding("r", "reject_sel", "Reject"),
         Binding("ctrl+x", "apply", "Apply"), Binding("u", "rollback", "Rollback"),
+        Binding("v", "toggle_all", "To-do/all"),
     ]
     plan_id: int | None = None
+    show_all = False   # default: only what still needs a decision or an apply
+    TODO = ("pending", "approved", "failed", "stale")
+
+    def action_toggle_all(self) -> None:
+        self.show_all = not self.show_all
+        self.reload()
 
     def compose(self) -> ComposeResult:
         with Horizontal(classes="bar"):
@@ -1188,6 +1195,7 @@ class OrganizePane(ListPane):
             if i["release_id"] in stale and i["status"] in ("pending", "approved"):
                 i["status"] = "stale"
         dest = core.db.scalar("SELECT destination FROM plans WHERE id=?", (self.plan_id,))
+        hidden = 0 if self.show_all else sum(1 for i in items if i["status"] not in self.TODO)
         st = {}
         for i in items:
             st[i["status"]] = st.get(i["status"], 0) + 1
@@ -1198,7 +1206,10 @@ class OrganizePane(ListPane):
             f"{s.get('seeding_affected')} · status {st} {warn}"
             + (f"\n[b {MINT}]{st['approved']} approved — not done yet: press ctrl+x to apply[/]" if st.get("approved") else "")
             + (f"\n[b red]{len(stale)} release(s) in this plan were reclassified since it was made (shown as "
-               f"'stale'; they will be skipped). Press n for a fresh plan.[/]" if stale else ""))
+               f"'stale'; they will be skipped). Press n for a fresh plan.[/]" if stale else "")
+            + (f"\n[dim]showing everything · v: only what's left to do[/dim]" if self.show_all else
+               f"\n[dim]showing the {len(items) - hidden} item(s) still to do · {hidden} done/skipped/blocked/"
+               f"rejected hidden · v shows everything[/dim]" if hidden else ""))
         t = self.table
         saved = self.remember_cursor()
         t.clear()
@@ -1209,8 +1220,9 @@ class OrganizePane(ListPane):
             notes = "; ".join(([i["error"]] if i["error"] else []) + json.loads(i["warnings"] or "[]")
                               + ([i["conflict"]] if i["conflict"] else []))
             rel = os.path.relpath(i["dest_path"], dest) if i["dest_path"] else "-"
-            t.add_row(i["operation"], Text(i["status"], style=colors.get(i["status"], "")),
-                      os.path.basename(i["source_path"])[:50], rel[:60], notes[:60], key=str(i["id"]))
+            if self.show_all or i["status"] in self.TODO:
+                t.add_row(i["operation"], Text(i["status"], style=colors.get(i["status"], "")),
+                          os.path.basename(i["source_path"])[:50], rel[:60], notes[:60], key=str(i["id"]))
             if i["dest_path"] and i["status"] not in ("rejected", "blocked", "skipped", "rolled_back", "stale"):
                 node = tree
                 for part in rel.split("/")[:-1]:

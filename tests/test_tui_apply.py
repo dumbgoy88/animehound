@@ -47,6 +47,15 @@ async def test_apply_shows_progress(tmp_path, monkeypatch):
             await pilot.pause(0.1)
             if not pane._applying and seen:
                 break
+        await pilot.pause(0.2)
+        items = org.items(pid)
+        todo = [i for i in items if i["status"] in OrganizePane.TODO]
+        assert len(items) > len(todo)
+        assert pane.table.row_count == len(todo)          # done/skipped items are hidden by default
+        await pilot.press("v")
+        assert pane.table.row_count == len(items)         # v shows everything
+        await pilot.press("v")
+        assert pane.table.row_count == len(todo)
     assert seen and seen[0][1] > 0                       # i/total shown
     assert core.db.scalar("SELECT status FROM plans WHERE id=?", (pid,)) == "applied"
     assert all(os.path.exists(i["dest_path"]) for i in org.items(pid) if i["status"] == "done")
