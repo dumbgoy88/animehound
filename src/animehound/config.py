@@ -190,6 +190,9 @@ class Settings(BaseModel):
     gui_theme_accent: str = "#f4a7c3"
     fetch_artwork: bool = True          # cover images from the catalog's CDN URLs, cached locally
     tui_covers: Literal["auto", "off"] = "auto"
+    # the TUI rescans (read-only) in the background at startup when the last
+    # scan is older than this many hours; 0 turns it off
+    auto_scan_hours: float = 12.0
     show_mascot: bool = True
 
 

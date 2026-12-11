@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 import webbrowser
 from typing import Iterable
@@ -748,6 +749,27 @@ def show_cover(pane, widget_id: str, anime_id: int) -> None:
 
 # ---------------------------------------------------------------- panes
 
+def _ago(ts: float) -> str:
+    d = max(0, time.time() - ts)
+    for unit, n in (("day", 86400), ("hour", 3600), ("minute", 60)):
+        if d >= n:
+            return f"{int(d // n)} {unit}{'s' if d >= 2 * n else ''} ago"
+    return "just now"
+
+
+def last_scan_time(core: Core) -> float | None:
+    return core.db.scalar("SELECT max(finished_at) FROM scans WHERE status='completed'")
+
+
+def _last_scan_line(core: Core) -> str:
+    ts = last_scan_time(core)
+    if ts is None:
+        return "[yellow]never scanned — press S to scan[/]"
+    stale = time.time() - ts > (core.settings.auto_scan_hours or 24) * 3600
+    return (f"last scan: {'[yellow]' if stale else ''}{_ago(ts)}{'[/]' if stale else ''}"
+            f" · [b]S[/b] scans again (read-only)")
+
+
 class Dashboard(VerticalScroll):
     def compose(self) -> ComposeResult:
         yield Static(MASCOT, id="mascot")
@@ -766,7 +788,8 @@ class Dashboard(VerticalScroll):
                  f"releases: {s['releases']} " + " ".join(f"{k}={v}" for k, v in sorted(s['by_class'].items())),
                  f"needs review: [b]{s['review_pending']}[/b] · unavailable: {s['unavailable']} · "
                  f"pending plans: {s['plans_pending']}",
-                 "roots: " + (", ".join(f"{_e(r['path'])} ({r['kind']})" for r in roots) or "[yellow]none — run animehound setup[/]")]
+                 "roots: " + (", ".join(f"{_e(r['path'])} ({r['kind']})" for r in roots) or "[yellow]none — run animehound setup[/]"),
+                 _last_scan_line(core)]
         from ..library.media import continue_watching
         cw = continue_watching(core.db, 6)
         if cw:
@@ -1666,7 +1689,7 @@ class AnimeHoundTUI(App):
         Binding("7", "tab('hist')", show=False), Binding("question_mark", "help", "Help"),
         *[Binding(f"f{i}", f"tab('{t}')", show=False) for i, t in
           enumerate(("dash", "lib", "review", "org", "disc", "dup", "hist"), 1)],
-        Binding("S", "scan", "Scan", show=False), Binding("ctrl+d", "downloads", "Downloads"), Binding("C", "catalog", show=False), Binding("q", "quit", "Quit"),
+        Binding("S", "scan", "Scan"), Binding("ctrl+d", "downloads", "Downloads"), Binding("C", "catalog", show=False), Binding("q", "quit", "Quit"),
     ]
 
     def __init__(self, core: Core | None = None):
@@ -1701,6 +1724,11 @@ class AnimeHoundTUI(App):
         self.query_one(Dashboard).refresh_stats(self.core)
         if not self.core.catalog_ready():
             self.log_line("[yellow]Catalog is empty — press C to download & import the offline anime database.[/]")
+        hours = self.core.settings.auto_scan_hours
+        last = last_scan_time(self.core)
+        if (hours and self.core.catalog_ready() and self.core.scanner().roots()
+                and (last is None or time.time() - last > hours * 3600)):
+            self.action_scan(auto=True)
 
     def push_screen(self, screen, callback=None, wait_for_dismiss=False):
         """Kitty image placements draw above modals: clear covers first and
@@ -1775,6 +1803,8 @@ class AnimeHoundTUI(App):
         self.push_screen(DownloadsScreen())
 
     async def action_quit(self) -> None:
+        if self._scan_cancel is not None:
+            self._scan_cancel.set()   # scans are read-only: just stop; the next one picks up from scratch
         org = self.query_one(OrganizePane)
         if not org._applying:
             self.exit()
@@ -1796,17 +1826,58 @@ class AnimeHoundTUI(App):
     def action_help(self) -> None:
         self.push_screen(HelpScreen())
 
-    @work(thread=True, exclusive=True, group="bg")
-    def action_scan(self) -> None:
+    _scan_cancel: threading.Event | None = None
+
+    def action_scan(self, auto: bool = False) -> None:
+        if self._scan_cancel is not None:
+            self.notify("a scan is already running — progress is shown in the title bar")
+            return
+        if not self.core.scanner().roots():
+            self.notify("no folders to scan yet — add them with: animehound setup", severity="warning")
+            return
+        self._scan_cancel = threading.Event()
+        self.notify(("last scan was a while ago — " if auto else "")
+                    + "scanning your folders in the background (read-only; keep using the app)")
+        self._run_scan(self._scan_cancel)
+
+    @work(thread=True, group="scan")
+    def _run_scan(self, cancel: threading.Event) -> None:
         core = Core(paths=self.core.paths)  # own DB connection in this thread
+        last = [0.0]
+
+        def progress(i: int, n: int, name: str) -> None:
+            now = time.monotonic()
+            if now - last[0] >= 0.5 or i == n:
+                last[0] = now
+                self.call_from_thread(setattr, self, "title", f"AnimeHound · scanning {i}/{n}")
         self.call_from_thread(self.log_line, "scanning…")
-        sc = core.scanner()
-        _, st = sc.scan(progress=lambda i, n, name: self.call_from_thread(self.log_line, f"  [{i}/{n}] {name}")
-                        if i % 25 == 0 or i == n else None)
-        self.call_from_thread(self.log_line, f"[green]scan done[/]: {st.releases_seen} releases, {st.by_class}")
+        try:
+            _, st = core.scanner().scan(progress=progress, cancel=cancel)
+        except Exception as e:  # noqa: BLE001 - reported, never fatal
+            self.call_from_thread(self.notify, f"scan failed: {e}", severity="error", timeout=10)
+            return
+        finally:
+            self._scan_cancel = None
+            self.call_from_thread(setattr, self, "title", self.TITLE)
+        if cancel.is_set():
+            return
+        msg = (f"scan done: {st.releases_new} new, {st.releases_changed} changed, {st.releases_missing} gone "
+               f"({st.releases_seen} releases)")
+        self.call_from_thread(self.log_line, f"[green]{msg}[/] {st.by_class}")
         for u in st.roots_unavailable:
             self.call_from_thread(self.log_line, f"[yellow]unavailable: {u}[/]")
-        self.call_from_thread(self.query_one(Dashboard).refresh_stats, self.core)
+        self.call_from_thread(self.notify, msg + ("" if not st.roots_unavailable else
+                                                  f"\n{len(st.roots_unavailable)} folder(s) unavailable"),
+                              timeout=10)
+        self.call_from_thread(self._after_scan)
+
+    def _after_scan(self) -> None:
+        self.query_one(Dashboard).refresh_stats(self.core)
+        for pane in (LibraryPane, ReviewPane):
+            try:
+                self.query_one(pane).reload()
+            except Exception:  # noqa: BLE001 - a pane that can't refresh just shows old data
+                pass
 
     @work(thread=True, exclusive=True, group="bg")
     def action_catalog(self) -> None:

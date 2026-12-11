@@ -22,6 +22,8 @@ animehound roots remove --id 2
 
 Passing a directory to `scan` registers it and scans the supplied paths. Reuse the existing kind with `--kind` when passing a previously registered path. With no paths, `scan` visits enabled roots. Incremental scans skip unchanged releases. Use `scan --force` to reclassify unchanged releases. Disconnected roots keep their catalog entries and mark them unavailable. Removing a root forgets its index entries in the database and leaves the files on disk.
 
+In the TUI, press `S` (shown in the footer) to rescan every enabled root in the background while you keep working. Progress appears in the title bar, and the Library and Review tabs refresh when the scan ends. The Home tab shows when the last scan finished. The TUI also starts this scan by itself at launch when the last one is more than `auto_scan_hours` old (12 by default; set it to `0` in `config.toml` to turn this off). Scans only read your folders. The GUI Dashboard has a **Scan all roots** button.
+
 ## Review classifications
 
 AnimeHound combines catalog matches, origin metadata, filename cues, and file composition. Inspect probable and uncertain results in Review, including the reasons and alternate matches. The classifier uses these default thresholds after scoring. Strong policy penalties and composition checks also affect the verdict.
