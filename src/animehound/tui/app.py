@@ -1136,7 +1136,13 @@ class OrganizePane(ListPane):
         core = self.app.core
         self.query_one("#org-dest", Input).value = core.settings.organization.destination or ""
         self.table.add_columns("op", "status", "source", "destination", "notes")
-        last = core.db.scalar("SELECT max(id) FROM plans WHERE status IN ('draft','approved','partial')")
+        # newest open plan that no later plan has superseded (a leftover from a
+        # crashed session must not hide the plan you actually made last)
+        last = core.db.scalar(
+            "SELECT max(p.id) FROM plans p WHERE p.status IN ('draft','approved','partial') AND NOT EXISTS "
+            "(SELECT 1 FROM plans q WHERE q.id > p.id AND q.destination = p.destination "
+            "AND q.status NOT IN ('cancelled','rolled_back'))") or core.db.scalar(
+            "SELECT max(id) FROM plans WHERE status NOT IN ('cancelled')")
         if last:
             self.plan_id = last
             self.reload()
@@ -1169,7 +1175,7 @@ class OrganizePane(ListPane):
             return
         core = self.app.core
         org = core.organizer()
-        items = org.items(self.plan_id)
+        items = sorted(org.items(self.plan_id), key=lambda i: i["status"] != "failed")  # failures on top
         s = org.summary(self.plan_id)
         opts = json.loads(core.db.scalar("SELECT options FROM plans WHERE id=?", (self.plan_id,)) or "{}")
         from ..organize.planner import PlanOptions as _PO
@@ -1200,7 +1206,8 @@ class OrganizePane(ListPane):
                   "skipped": "#777777"}
         tree: dict = {}
         for i in items:
-            notes = "; ".join(json.loads(i["warnings"] or "[]") + ([i["conflict"]] if i["conflict"] else []))
+            notes = "; ".join(([i["error"]] if i["error"] else []) + json.loads(i["warnings"] or "[]")
+                              + ([i["conflict"]] if i["conflict"] else []))
             rel = os.path.relpath(i["dest_path"], dest) if i["dest_path"] else "-"
             t.add_row(i["operation"], Text(i["status"], style=colors.get(i["status"], "")),
                       os.path.basename(i["source_path"])[:50], rel[:60], notes[:60], key=str(i["id"]))
@@ -1236,9 +1243,12 @@ class OrganizePane(ListPane):
         if not it:
             return
         notes = json.loads(it["warnings"] or "[]") + ([it["conflict"]] if it["conflict"] else [])
+        err = it["error"]
         self.query_one("#org-item", Static).update(
             f"[b {PINK}]{_e(it['title'] or '?')}[/]  {it['operation']} · {it['status']} · {human(it['size'])}\n"
             f"[dim]from[/dim] {_e(it['source_path'])}\n[dim]to  [/dim] {_e(it['dest_path'] or '-')}"
+            + (f"\n[{'red' if it['status'] == 'failed' else 'dim'}]{'why: ' if it['status'] == 'failed' else ''}"
+               f"{_e(err)}[/]" if err else "")
             + (f"\n[yellow]{_e('; '.join(notes))}[/]" if notes else "") + "\n")
 
     def _pending_unsafe(self) -> tuple[int, int, dict]:
@@ -1371,9 +1381,17 @@ class OrganizePane(ListPane):
         finally:
             self._applying = False
             self.app.call_from_thread(self._progress_show, 0, False)
+        why = ""
+        if res["failed"]:
+            rows = core.db.query(
+                "SELECT error, count(*) n FROM plan_items WHERE plan_id=? AND status='failed' GROUP BY "
+                "substr(error, 1, instr(error || ':', ':')) ORDER BY n DESC LIMIT 3", (pid,))
+            why = "\n" + "\n".join(f"×{r['n']} {(r['error'] or '?')[:140]}" for r in rows) + (
+                "\nFailed rows are listed first in the table; the reason is in the notes column and the "
+                "detail pane.")
         self.app.call_from_thread(
-            self.app.notify, f"plan {pid} {res['status']}: {res['done']} done, {res['failed']} failed"
-            + (" — see the item notes for why" if res["failed"] else ""), timeout=10)
+            self.app.notify, f"plan {pid} {res['status']}: {res['done']} done, {res['failed']} failed" + why,
+            severity="warning" if res["failed"] else "information", timeout=20 if res["failed"] else 10)
         self.app.call_from_thread(self.reload)
 
     def action_rollback(self) -> None:

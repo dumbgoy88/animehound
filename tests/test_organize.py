@@ -273,6 +273,28 @@ def test_already_linked_counts_as_done_and_single_apply(db, settings, scanned):
     assert it["status"] == "done" and "already in place" in it["error"]
 
 
+def test_copy_already_placed_counts_as_done_but_different_file_fails(db, settings, scanned):
+    import shutil
+    src, dest, _ = scanned
+    org = Organizer(db, settings)
+    pid = org.create_plan(PlanOptions(destination=str(dest), strategy="copy"))
+    org.approve(pid)
+    items = [i for i in org.items(pid) if i["status"] == "approved" and i["operation"] == "copy"]
+    assert len(items) >= 2
+    same, other = items[0], items[1]
+    for it in (same, other):
+        Path(it["dest_path"]).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(same["source_path"], same["dest_path"])            # identical copy already there
+    Path(other["dest_path"]).write_bytes(b"x" * os.path.getsize(other["source_path"]))  # same size, other bytes
+    before = Path(other["dest_path"]).read_bytes()
+    res = org.apply(pid)
+    got = {i["id"]: i for i in org.items(pid)}
+    assert got[same["id"]]["status"] == "done" and "already in place" in got[same["id"]]["error"]
+    assert got[other["id"]]["status"] == "failed" and "never overwritten" in got[other["id"]]["error"]
+    assert Path(other["dest_path"]).read_bytes() == before                 # never touched
+    assert res["failed"] == 1
+
+
 def test_confident_probable_releases_are_planned(db, settings, scanned):
     src, dest, _ = scanned
     org = Organizer(db, settings)

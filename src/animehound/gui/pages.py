@@ -831,7 +831,8 @@ class OrganizePage(Page):
             t = json.loads(it["torrent"] or "{}")
             it["torrent_state"] = ("unknown (treated as seeding)" if t.get("managed") is None else
                                    (t.get("state") or "managed") if t.get("managed") else "not a torrent")
-            it["notes"] = "; ".join(json.loads(it["warnings"] or "[]") + ([it["conflict"]] if it["conflict"] else []))
+            it["notes"] = "; ".join(([it["error"]] if it["error"] else []) + json.loads(it["warnings"] or "[]")
+                                    + ([it["conflict"]] if it["conflict"] else []))
         self.model.set_rows(items)
         self.table.autosize(360)
         s = json.loads(p["summary"] or "{}")

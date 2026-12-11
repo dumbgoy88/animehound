@@ -100,6 +100,36 @@ def _same_file(a: str, b: str) -> bool:
         return False
 
 
+def _already_in_place(db: Database, op: str, src: str, dst: str) -> str | None:
+    """Why `dst` already holds this item (so an EEXIST is not a failure), or None.
+
+    hardlink: same inode. copy/reflink: an earlier committed journal entry put
+    exactly this file there and it is unchanged since, or (no journal) the two
+    files are byte-for-byte identical. Never deletes or overwrites anything."""
+    if op == "hardlink":
+        return "already in place (same file)" if _same_file(src, dst) else None
+    if op not in ("copy", "reflink"):
+        return None
+    try:
+        s, d = os.stat(src), os.stat(dst)
+    except OSError:
+        return None
+    if not (os.path.isfile(src) and os.path.isfile(dst)) or s.st_size != d.st_size:
+        return None
+    j = db.one("SELECT plan_id FROM op_journal WHERE source=? AND dest=? AND state='committed' AND op IN "
+               "('copy','reflink') AND dst_inode=? AND dst_size=? AND dst_mtime_ns=? ORDER BY id DESC LIMIT 1",
+               (src, dst, d.st_ino, d.st_size, d.st_mtime_ns))
+    if j:
+        return f"already in place (copied by plan {j['plan_id']})"
+    import filecmp
+    try:
+        if filecmp.cmp(src, dst, shallow=False):
+            return "already in place (identical file)"
+    except OSError:
+        pass
+    return None
+
+
 class Organizer:
     def __init__(self, db: Database, settings: Settings, torrents: TorrentManager | None = None):
         self.db = db
@@ -513,10 +543,11 @@ class Organizer:
             except (FsOpError, UnsafeOperation, OSError, Exception) as e:  # noqa: BLE001 - journaled
                 if cancel and cancel() and "cancelled" in str(e):
                     break   # interrupted mid-copy: temp file removed, item stays approved for next time
-                if it["operation"] == "hardlink" and _same_file(it["source_path"], it["dest_path"]):
-                    # already linked (e.g. by an earlier plan): nothing to do, not a failure
-                    self.db.execute("UPDATE plan_items SET status='done', error=? WHERE id=?",
-                                    ("already in place (same file)", it["id"]))
+                why = (_already_in_place(self.db, it["operation"], it["source_path"], it["dest_path"])
+                       if isinstance(e, FileExistsError) or "exists" in str(e) else None)
+                if why:
+                    # placed earlier (e.g. by another plan): nothing to do, not a failure
+                    self.db.execute("UPDATE plan_items SET status='done', error=? WHERE id=?", (why, it["id"]))
                     done += 1
                     if it["anime_id"]:
                         top = self._library_release_dir(plan["destination"], it["dest_path"], plan["template"])
