@@ -73,6 +73,8 @@ Create the destination directory before planning. A dry run saves a plan in SQLi
 
 A custom `--template` is relative to the destination. Supported fields are `{title}`, `{english_title}`, `{japanese_title}`, `{romanized_title}`, `{year}`, `{decade}`, `{franchise}`, `{season}`, `{episode}`, `{format}`, `{studio}`, `{resolution}`, `{codec}`, `{release_group}`, `{source}`, `{provider_id}`, and `{release_name}`. Episode data in folders comes from the release name when available. `--rename` opts into destination video naming. For eligible episodes, enable `--rename` and select `--naming jellyfin`, `--naming plex`, or `--naming kodi` to insert a season directory and use season/episode filenames. With the title layout and release subfolders disabled, the result is `Title (Year)/Season NN/Title SNNENN.ext`. The plain convention uses episode numbers. Unidentified releases need the `preserve` layout.
 
+**Media servers.** Point a Plex, Jellyfin, or Emby TV library at the destination folder itself, so each show folder sits at the top of the library. If an existing library is rooted at a parent folder (for example, the torrent folder that contains the destination), the server treats the whole destination as a single show and matches every file to one title. Exclude it from that library: for Plex, add a `.plexignore` containing `anime/*` (the destination folder's name) in the parent folder. Then give the destination its own library.
+
 | Strategy | Planner behavior |
 | --- | --- |
 | `auto` | Hardlink if possible, otherwise reflink if possible, otherwise propose a full copy with a size warning. |
