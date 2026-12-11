@@ -24,7 +24,7 @@ Passing a directory to `scan` registers it and scans the supplied paths. Reuse t
 
 In the TUI, press `S` (shown in the footer) to rescan every enabled root in the background while you keep working. Progress appears in the title bar, and the Library and Review tabs refresh when the scan ends. The Home tab shows when the last scan finished. The TUI also starts this scan by itself at launch when the last one is more than `auto_scan_hours` old (12 by default; set it to `0` in `config.toml` to turn this off). Scans only read your folders. The GUI Dashboard has a **Scan all roots** button.
 
-While the TUI is open, it checks for new downloads every `quick_scan_seconds` (60 by default; `0` turns it off). The check lists only the top level of each root, which takes milliseconds, and scans just the entries that are new, were modified since the previous check, or held an unfinished download. New shows appear in Library or Review within a minute, with a notification. Only full scans mark removed releases as missing. Unchanged releases are cheap in full scans too: their file rows aren't rewritten, so a rescan costs little more than walking the folders.
+While the TUI is open, it checks for new downloads every `quick_scan_seconds` (60 by default; `0` turns it off). The check lists only the top level of each root, which takes milliseconds, and scans just the entries that are new, were modified since the previous check, held an unfinished download, or were first seen in the last 6 hours (clients that preallocate files fill them in without changing the folder's timestamp). New shows appear in Library or Review within a minute, with a notification. Only full scans mark removed releases as missing. Unchanged releases are cheap in full scans too: their file rows aren't rewritten, so a rescan costs little more than walking the folders.
 
 ## Review classifications
 
@@ -104,6 +104,8 @@ animehound rollback --plan-id N
 ```
 
 Replace `N` with the reported ID. `--approve-safe` approves pending conflict-free hardlinks, reflinks, symlinks, and catalog items. Use `--approve-all` to include other eligible operations, including copies, moves, and relocation. The CLI asks for confirmation before applying approved items. Use the TUI or GUI to approve selected items. The executor checks source identity and destination safety, journals its intent before writing, and refuses overwrites. Rollback previews eligible entries and checks file identities before undoing them. It leaves changed destinations and other unsafe entries alone. Rollback can also target `--batch`.
+
+A plan is a snapshot of what was scanned when you made it. When later scans find releases the plan would include, the Organize tab says how many and asks you to press `n` for a fresh plan. Your approve and reject decisions carry over.
 
 > **TUI Organize** `n` new plan · `A` approve safe (hardlink/reflink/symlink) · `a` approve selected · `r` reject selected
 > `ctrl+x` apply approved (asks to confirm) · `u` rollback this plan · `v` toggle between what's left to do

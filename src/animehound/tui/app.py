@@ -1237,6 +1237,7 @@ class OrganizePane(ListPane):
                 i["status"] = "stale"
         dest = core.db.scalar("SELECT destination FROM plans WHERE id=?", (self.plan_id,))
         hidden = 0 if self.show_all else sum(1 for i in items if i["status"] not in self.TODO)
+        newer = org.newer_releases(self.plan_id)
         st = {}
         for i in items:
             st[i["status"]] = st.get(i["status"], 0) + 1
@@ -1246,6 +1247,8 @@ class OrganizePane(ListPane):
             f" · extra storage [b]{human(s.get('extra_bytes'))}[/b] · conflicts {s.get('conflicts')} · seeding affected "
             f"{s.get('seeding_affected')} · status {st} {warn}"
             + (f"\n[b {MINT}]{st['approved']} approved — not done yet: press ctrl+x to apply[/]" if st.get("approved") else "")
+            + (f"\n[b yellow]{newer} release(s) scanned since this plan was made aren't in it — press n for "
+               f"a fresh plan that includes them (your approve/reject decisions carry over)[/]" if newer else "")
             + (f"\n[b red]{len(stale)} release(s) in this plan were reclassified since it was made (shown as "
                f"'stale'; they will be skipped). Press n for a fresh plan.[/]" if stale else "")
             + (f"\n[dim]showing everything · v: only what's left to do[/dim]" if self.show_all else
@@ -1907,7 +1910,7 @@ class AnimeHoundTUI(App):
 
     def _after_scan(self) -> None:
         self.query_one(Dashboard).refresh_stats(self.core)
-        for pane in (LibraryPane, ReviewPane):
+        for pane in (LibraryPane, ReviewPane, OrganizePane):
             try:
                 self.query_one(pane).reload()
             except Exception:  # noqa: BLE001 - a pane that can't refresh just shows old data

@@ -84,8 +84,9 @@ def test_rescan_restores_missing_files_without_rewriting_present_ones(db, settin
     assert db.scalar("SELECT max(last_seen) FROM files WHERE release_id!=?", (rid,)) == seen_before
 
 
-def test_quick_scan_finds_new_and_finished_downloads_only(db, settings, lib):
+def test_quick_scan_finds_new_and_finished_downloads_only(db, settings, lib, monkeypatch):
     import time
+    monkeypatch.setattr("animehound.scanner.YOUNG_RELEASE_HOURS", 0)   # only mtime/unfinished hints here
     root, _ = lib
     sc = Scanner(db, settings)
     sc.add_root(str(root))
@@ -265,3 +266,23 @@ def test_accept_whole_show(db, settings, tmp_path):
     assert sorted(lib.same_show_queued([ids[0]])) == sorted(ids)
     lib.confirm_releases(lib.same_show_queued([ids[0]]))
     assert not lib.review_queue(states=("needs_review",))
+
+
+def test_quick_scan_rechecks_young_releases_written_in_place(db, settings, lib):
+    """Clients that preallocate files write into them without renaming anything,
+    so the folder's mtime never changes; new releases are re-checked anyway."""
+    import time
+    root, _ = lib
+    sc = Scanner(db, settings)
+    sc.add_root(str(root))
+    show = root / "[Grp] Sousou no Frieren S3"
+    show.mkdir()
+    ep = show / "[Grp] Sousou no Frieren S3 - 01.mkv"
+    ep.write_bytes(b"\0" * 4096)              # preallocated while downloading
+    sc.scan()
+    old = os.stat(show).st_mtime_ns
+    with ep.open("r+b") as fh:                # the client fills the file in
+        fh.write(b"x" * 4096)
+    os.utime(show, ns=(old, old))
+    st = sc.quick_scan(time.time() + 1)
+    assert st.releases_changed == 1

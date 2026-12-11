@@ -374,3 +374,16 @@ def test_watching_updates_status(db):
     lib.set_status([aid], "dropped")
     lib.mark_episode(aid, 1)
     assert db.scalar("SELECT status FROM user_anime WHERE anime_id=?", (aid,)) == "dropped"
+
+
+def test_plan_reports_releases_scanned_after_it(db, settings, scanned, tmp_path):
+    from animehound.scanner import Scanner
+    src, dest, _ = scanned
+    org = Organizer(db, settings)
+    pid = org.create_plan(PlanOptions(destination=str(dest)))
+    assert org.newer_releases(pid) == 0
+    (src / "[SubsPlease] Sousou no Frieren - 05 (1080p) [ABCD9999].mkv").write_bytes(b"x" * 4096)
+    Scanner(db, settings).scan()
+    assert org.newer_releases(pid) == 1
+    fresh = org.create_plan(PlanOptions(destination=str(dest)))
+    assert org.newer_releases(fresh) == 0

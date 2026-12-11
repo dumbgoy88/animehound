@@ -91,6 +91,7 @@ class ScanStats:
 
 
 ProgressFn = Callable[[int, int, str], None]
+YOUNG_RELEASE_HOURS = 6   # quick scans keep re-checking releases this new (downloads may still be running)
 
 
 def root_available(path: str, expected_dev: int | None = None) -> tuple[bool, str]:
@@ -386,11 +387,14 @@ class Scanner:
             known: set[str] = set()
             unfinished: set[str] = set()
             base = root["path"].rstrip("/") + "/"
-            for r in self.db.query("SELECT path, incomplete FROM releases WHERE root_id=? AND status='present'",
-                                   (root["id"],)):
+            # recently added releases are re-checked too: a client writing into files it
+            # already created (no .part/.!qB names) doesn't change the folder's mtime
+            young = time.time() - YOUNG_RELEASE_HOURS * 3600
+            for r in self.db.query("SELECT path, incomplete, first_seen FROM releases WHERE root_id=? AND "
+                                   "status='present'", (root["id"],)):
                 top = base + r["path"][len(base):].split("/", 1)[0]
                 known.add(top)
-                if r["incomplete"]:
+                if r["incomplete"] or r["first_seen"] > young:
                     unfinished.add(top)
             walker = self._walker(root, all_roots, library_paths, cancel)
             todo = []

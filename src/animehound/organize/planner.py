@@ -93,6 +93,16 @@ def apply_running(db: Database) -> bool:
         return False
 
 
+def _class_sql(opts: "PlanOptions") -> tuple[str, list]:
+    """SQL condition (on releases ``r``) selecting the classes a plan includes."""
+    cls_sql = "coalesce(r.user_class, r.auto_class) IN (%s)" % ",".join("?" * len(opts.include_classes))
+    params: list = list(opts.include_classes)
+    if opts.probable_min_confidence is not None and "probable" not in opts.include_classes:
+        cls_sql = f"({cls_sql} OR (r.user_class IS NULL AND r.auto_class='probable' AND r.auto_confidence>=?))"
+        params.append(opts.probable_min_confidence)
+    return cls_sql, params
+
+
 def _same_file(a: str, b: str) -> bool:
     try:
         return os.path.samefile(a, b)
@@ -195,11 +205,7 @@ class Organizer:
             m = mount_for(dest_root)
             windows_safe = bool(m and m.fstype in {"ntfs", "ntfs3", "fuseblk", "vfat", "exfat", "cifs", "smb3"})
 
-        cls_sql = "coalesce(r.user_class, r.auto_class) IN (%s)" % ",".join("?" * len(opts.include_classes))
-        params: list = list(opts.include_classes)
-        if opts.probable_min_confidence is not None and "probable" not in opts.include_classes:
-            cls_sql = f"({cls_sql} OR (r.user_class IS NULL AND r.auto_class='probable' AND r.auto_confidence>=?))"
-            params.append(opts.probable_min_confidence)
+        cls_sql, params = _class_sql(opts)
         where = ["r.status='present'", cls_sql]
         if opts.release_ids:
             where.append("r.id IN (%s)" % ",".join("?" * len(opts.release_ids)))
@@ -596,6 +602,22 @@ class Organizer:
                 " ON CONFLICT(path) DO UPDATE SET user_anime_id=excluded.user_anime_id,"
                 " user_class='anime', review_state='confirmed'",
                 (rid, path, os.path.basename(path), int(os.path.isdir(path)), aid, now, now))
+
+    def newer_releases(self, plan_id: int) -> int:
+        """How many releases this plan would include that were first scanned after
+        it was made (a plan is a snapshot: those need a fresh plan)."""
+        plan = self.db.one("SELECT created_at, options FROM plans WHERE id=?", (plan_id,))
+        if not plan or not plan["options"]:
+            return 0
+        opts = PlanOptions.model_validate_json(plan["options"])
+        if opts.release_ids or opts.root_ids:      # narrow plans (watcher) are about specific releases
+            return 0
+        cls_sql, params = _class_sql(opts)
+        return self.db.scalar(
+            "SELECT count(*) FROM releases r JOIN library_roots lr ON lr.id=r.root_id WHERE r.status='present' "
+            f"AND lr.kind!='library' AND {cls_sql} AND r.first_seen > ? AND r.id NOT IN "
+            "(SELECT release_id FROM plan_items WHERE plan_id=? AND release_id IS NOT NULL)",
+            [*params, plan["created_at"], plan_id]) or 0
 
     def summary(self, plan_id: int) -> dict:
         p = self.db.one("SELECT * FROM plans WHERE id=?", (plan_id,))
