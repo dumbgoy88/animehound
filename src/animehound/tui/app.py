@@ -8,6 +8,7 @@ is selected).
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 import time
@@ -26,6 +27,7 @@ from textual.widgets import (Button, DataTable, Footer, Header, Input, Label, Ma
 from ..core import App as Core
 
 CoverImage = None
+_log = logging.getLogger("animehound.tui")
 if os.environ.get("ANIMEHOUND_TUI_TEXT_ONLY") != "1":
     try:  # optional terminal graphics (Kitty TGP / Sixel / unicode half-cells fallback)
         from textual_image import renderable as _probe  # noqa: F401 - probe terminal before App starts
@@ -1729,6 +1731,8 @@ class AnimeHoundTUI(App):
         if (hours and self.core.catalog_ready() and self.core.scanner().roots()
                 and (last is None or time.time() - last > hours * 3600)):
             self.action_scan(auto=True)
+        if self.core.settings.quick_scan_seconds > 0:
+            self.set_interval(max(10, self.core.settings.quick_scan_seconds), self._quick_tick)
 
     def push_screen(self, screen, callback=None, wait_for_dismiss=False):
         """Kitty image placements draw above modals: clear covers first and
@@ -1827,6 +1831,35 @@ class AnimeHoundTUI(App):
         self.push_screen(HelpScreen())
 
     _scan_cancel: threading.Event | None = None
+    _quick_running = False
+    _quick_since: float | None = None   # start of the previous check; entries modified after it are rescanned
+
+    def _quick_tick(self) -> None:
+        if self._scan_cancel is not None or self._quick_running:
+            return
+        self._quick_running = True
+        self._run_quick_scan()
+
+    @work(thread=True, group="quick-scan")
+    def _run_quick_scan(self) -> None:
+        start = time.time()
+        try:
+            core = Core(paths=self.core.paths)
+            st = core.scanner().quick_scan(self._quick_since)
+        except Exception as e:  # noqa: BLE001 - a failed check just waits for the next one
+            _log.warning("quick scan failed: %s", e)
+            return
+        finally:
+            self._quick_running = False
+        self._quick_since = start
+        if not (st.releases_new or st.releases_changed):
+            return
+        names = ", ".join(st.new_names[:3]) + (f" (+{len(st.new_names) - 3} more)" if len(st.new_names) > 3 else "")
+        msg = (f"added {st.releases_new} new download(s): {names}" if st.releases_new else
+               f"{st.releases_changed} download(s) changed or finished")
+        self.call_from_thread(self.log_line, f"[green]{_e(msg)}[/]")
+        self.call_from_thread(self.notify, msg, timeout=8)
+        self.call_from_thread(self._after_scan)
 
     def action_scan(self, auto: bool = False) -> None:
         if self._scan_cancel is not None:
@@ -1836,6 +1869,7 @@ class AnimeHoundTUI(App):
             self.notify("no folders to scan yet — add them with: animehound setup", severity="warning")
             return
         self._scan_cancel = threading.Event()
+        self._quick_since = time.time()
         self.notify(("last scan was a while ago — " if auto else "")
                     + "scanning your folders in the background (read-only; keep using the app)")
         self._run_scan(self._scan_cancel)

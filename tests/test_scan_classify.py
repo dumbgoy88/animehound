@@ -71,6 +71,50 @@ def test_incremental_rescan_skips_unchanged(db, settings, lib):
     assert s2.releases_new == 0 and s2.releases_changed == 0
 
 
+def test_rescan_restores_missing_files_without_rewriting_present_ones(db, settings, lib):
+    root, _ = lib
+    sc = Scanner(db, settings)
+    sc.add_root(str(root))
+    sc.scan()
+    rid = db.scalar("SELECT release_id FROM files LIMIT 1")
+    db.execute("UPDATE files SET status='unavailable' WHERE release_id=?", (rid,))
+    seen_before = db.scalar("SELECT max(last_seen) FROM files WHERE release_id!=?", (rid,))
+    sc.scan()
+    assert db.scalar("SELECT count(*) FROM files WHERE status!='present'") == 0
+    assert db.scalar("SELECT max(last_seen) FROM files WHERE release_id!=?", (rid,)) == seen_before
+
+
+def test_quick_scan_finds_new_and_finished_downloads_only(db, settings, lib):
+    import time
+    root, _ = lib
+    sc = Scanner(db, settings)
+    sc.add_root(str(root))
+    sc.scan()
+    before = snapshot(root)
+    n = db.scalar("SELECT count(*) FROM releases")
+    st = sc.quick_scan()
+    # nothing new: only the two unfinished downloads in the fixture are re-checked
+    assert st.releases_seen == 2 and st.releases_new == st.releases_changed == 0
+    since = time.time()
+    time.sleep(0.01)
+    show = root / "[Grp] Sousou no Frieren S2"
+    show.mkdir()
+    (show / "[Grp] Sousou no Frieren S2 - 01.mkv.!qB").write_bytes(b"x" * 1024)   # still downloading
+    st = sc.quick_scan(since)
+    assert st.releases_new == 1 and st.new_names == [show.name]
+    assert db.scalar("SELECT incomplete FROM releases WHERE path=?", (str(show),)) == 1
+    os.rename(show / "[Grp] Sousou no Frieren S2 - 01.mkv.!qB", show / "[Grp] Sousou no Frieren S2 - 01.mkv")
+    st = sc.quick_scan(time.time() + 3600)        # even with no mtime hint, unfinished downloads are re-checked
+    assert st.releases_changed == 1
+    assert db.scalar("SELECT incomplete FROM releases WHERE path=?", (str(show),)) == 0
+    assert db.scalar("SELECT count(*) FROM releases") == n + 1
+    # read-only, and never marks anything missing (only full scans do)
+    after = snapshot(root)
+    assert {k: v for k, v in after.items() if not k.startswith(str(show))} == before
+    assert db.scalar("SELECT count(*) FROM releases WHERE status='missing'") == 0
+    assert db.scalar("SELECT max(finished_at) FROM scans WHERE status='completed'") < since
+
+
 def test_user_override_survives_rescan(db, settings, lib):
     root, _ = lib
     sc = Scanner(db, settings)

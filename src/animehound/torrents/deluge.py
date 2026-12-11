@@ -127,7 +127,7 @@ class DelugeClient(TorrentClient):
         self._rpc("core.resume_torrent", [info_hash.lower()])
 
     def add_torrent(self, url: str, save_path: str | None = None, category: str | None = None,
-                    paused: bool = False) -> None:
+                    paused: bool = False, sequential: bool = False) -> None:
         self._connect()
         opts: dict[str, Any] = {"add_paused": paused}
         if save_path:

@@ -73,7 +73,7 @@ class Downloads:
         cl = tm.client(cfg)
         cl.test_connection()
         cl.add_torrent(result.magnet, save_path=client_save, category=self.cfg.category or None,
-                       paused=self.cfg.start_paused)
+                       paused=self.cfg.start_paused, sequential=self.cfg.sequential)
         self._record("nyaa", result.title, anime_id, {"info_hash": result.info_hash, "view": result.view_url,
                                                      "client": cfg.name, "save_path": client_save}, "sent",
                      total=result.size, path=save)

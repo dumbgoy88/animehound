@@ -104,7 +104,7 @@ class TransmissionClient(TorrentClient):
         self._rpc("torrent-start", ids=[info_hash.lower()])
 
     def add_torrent(self, url: str, save_path: str | None = None, category: str | None = None,
-                    paused: bool = False) -> None:
+                    paused: bool = False, sequential: bool = False) -> None:
         args: dict[str, Any] = {"filename": url, "paused": paused}
         if save_path:
             args["download-dir"] = save_path

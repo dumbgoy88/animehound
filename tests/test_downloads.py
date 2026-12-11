@@ -57,6 +57,10 @@ def test_qbittorrent_add_torrent():
     cl.add_torrent("magnet:?xt=urn:btih:abc", save_path="/srv/torrents", category="anime")
     path, body = calls[-1]
     assert path.endswith("/api/v2/torrents/add") and "savepath=%2Fsrv%2Ftorrents" in body and "category=anime" in body
+    assert "sequentialDownload" not in body
+    cl.add_torrent("magnet:?xt=urn:btih:abc", sequential=True)
+    body = calls[-1][1]
+    assert "sequentialDownload=true" in body and "firstLastPiecePrio=true" in body
 
 
 def test_parse_dcc_send_variants():
@@ -215,3 +219,28 @@ def test_external_links_are_https_and_escaped(db):
     db.execute("INSERT OR REPLACE INTO anime_ids(anime_id, provider, provider_id) VALUES (?, 'mal', '1/../x?y')", (aid,))
     for _, url in Library(db).external_links(aid):
         assert url.startswith("https://") and "/../" not in url
+
+
+def test_sends_are_sequential_by_default(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANIMEHOUND_HOME", str(tmp_path / "home"))
+    from animehound.core import App
+    from animehound.downloads import Downloads
+    from animehound.torrents.manager import TorrentManager
+
+    sent = []
+
+    class Fake:
+        def test_connection(self):
+            pass
+
+        def add_torrent(self, url, **kw):
+            sent.append(kw)
+    app = App()
+    app.settings.torrent_clients = [TorrentClientConfig(name="qb", kind="qbittorrent", url="http://qb.local")]
+    monkeypatch.setattr(TorrentManager, "client", lambda self, cfg: Fake())
+    r = nyaa.NyaaResult("Example", "", "", "a" * 40, 1, "1 B", 1, 0, 0, True, False, None, "1_2")
+    Downloads(app).send_to_client(r)
+    assert sent[-1]["sequential"] is True
+    app.settings.downloads.sequential = False
+    Downloads(app).send_to_client(r)
+    assert sent[-1]["sequential"] is False

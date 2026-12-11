@@ -87,6 +87,7 @@ class ScanStats:
     roots_unavailable: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     by_class: dict[str, int] = field(default_factory=dict)
+    new_names: list[str] = field(default_factory=list)   # first few new releases, for notifications
 
 
 ProgressFn = Callable[[int, int, str], None]
@@ -353,6 +354,72 @@ class Scanner:
                             (time.time(), status, jdump(stats.__dict__), scan_id))
         return scan_id, stats
 
+    @staticmethod
+    def _walker(root: dict, all_roots: list[dict], library_paths: list[str], cancel) -> Walker:
+        path = root["path"]
+        # never treat nested roots or destination libraries as part of this root
+        exclude = [r["path"] for r in all_roots
+                   if r["id"] != root["id"] and r["path"].startswith(path.rstrip("/") + "/")]
+        if root["kind"] != "library":
+            exclude += [lp for lp in library_paths if lp.startswith(path.rstrip("/") + "/")]
+        return Walker(path, follow_symlinks=bool(root["follow_symlinks"]),
+                      cross_mounts=bool(root["cross_mounts"]), exclude_prefixes=exclude, cancel=cancel,
+                      release_depth=root["release_depth"] if root["kind"] == "library" else 1,
+                      containers=root["kind"] != "library")
+
+    def quick_scan(self, since: float | None = None, *, cancel: threading.Event | None = None) -> ScanStats:
+        """Cheap check for new downloads: list only the top level of each root and
+        scan just the entries that are new, were modified after ``since`` (default:
+        the last completed scan) or still held an unfinished download. Read-only like
+        every scan; never marks anything missing (that needs a full scan)."""
+        stats = ScanStats()
+        if since is None:
+            since = self.db.scalar("SELECT max(finished_at) FROM scans WHERE status='completed'") or 0.0
+        all_roots = self.roots()
+        library_paths = [r["path"] for r in all_roots if r["kind"] == "library"]
+        rules = [Rule(r["level"], r["pattern"], r["action"])
+                 for r in self.db.query("SELECT level, pattern, action FROM exclusion_rules")]
+        scan_id = None
+        for root in all_roots:
+            if not root["enabled"] or not root_available(root["path"], root["device_id"])[0]:
+                continue
+            known: set[str] = set()
+            unfinished: set[str] = set()
+            base = root["path"].rstrip("/") + "/"
+            for r in self.db.query("SELECT path, incomplete FROM releases WHERE root_id=? AND status='present'",
+                                   (root["id"],)):
+                top = base + r["path"][len(base):].split("/", 1)[0]
+                known.add(top)
+                if r["incomplete"]:
+                    unfinished.add(top)
+            walker = self._walker(root, all_roots, library_paths, cancel)
+            todo = []
+            for e in walker.top_level():
+                try:
+                    mtime = e.stat(follow_symlinks=bool(root["follow_symlinks"])).st_mtime
+                except OSError:
+                    continue
+                if e.path not in known or e.path in unfinished or mtime > since:
+                    todo.append(e)
+            if not todo:
+                continue
+            if scan_id is None:
+                scan_id = self.db.execute(
+                    "INSERT INTO scans(started_at, status, root_ids) VALUES (?, 'running', '[]')",
+                    (time.time(),)).lastrowid
+            for e in todo:
+                if cancel is not None and cancel.is_set():
+                    break
+                for rel in walker._release_or_container(e, 0):
+                    self._process_release(rel, root, scan_id, stats, rules, False)
+        if scan_id is not None:
+            # recorded as 'quick' so it never counts as the last full scan
+            self.db.execute("UPDATE scans SET finished_at=?, status='quick', stats=? WHERE id=?",
+                            (time.time(), jdump(stats.__dict__), scan_id))
+        if stats.releases_new or stats.releases_changed:
+            log.info("quick scan: %d new, %d changed release(s)", stats.releases_new, stats.releases_changed)
+        return stats
+
     def _scan_root(self, root: dict, all_roots: list[dict], library_paths: list[str], scan_id: int,
                    stats: ScanStats, cancel, progress, force: bool) -> None:
         path = root["path"]
@@ -365,15 +432,7 @@ class Scanner:
             self.db.execute("UPDATE files SET status='unavailable' WHERE root_id=? AND status='present'",
                             (root["id"],))
             return
-        # never treat nested roots or destination libraries as part of this root
-        exclude = [r["path"] for r in all_roots
-                   if r["id"] != root["id"] and r["path"].startswith(path.rstrip("/") + "/")]
-        if root["kind"] != "library":
-            exclude += [lp for lp in library_paths if lp.startswith(path.rstrip("/") + "/")]
-        walker = Walker(path, follow_symlinks=bool(root["follow_symlinks"]),
-                        cross_mounts=bool(root["cross_mounts"]), exclude_prefixes=exclude, cancel=cancel,
-                        release_depth=root["release_depth"] if root["kind"] == "library" else 1,
-                        containers=root["kind"] != "library")
+        walker = self._walker(root, all_roots, library_paths, cancel)
         now = time.time()
         self.db.execute("UPDATE library_roots SET last_available=?, last_scan_id=? WHERE id=?",
                         (now, scan_id, root["id"]))
@@ -417,10 +476,14 @@ class Scanner:
                                (rel.path,))
         if existing and existing["content_sig"] == sig and not force:
             stats.releases_unchanged += 1
-            self.db.execute("UPDATE releases SET status='present', last_seen=?, last_scan_id=? WHERE id=?",
-                            (now, scan_id, existing["id"]))
-            self.db.execute("UPDATE files SET status='present', last_seen=? WHERE release_id=?",
-                            (now, existing["id"]))
+            # unchanged: one row for the release; file rows are only touched if they
+            # had been marked missing/unavailable (rewriting ~500k rows per scan was
+            # most of a scan's time)
+            with self.db.tx():
+                self.db.execute("UPDATE releases SET status='present', last_seen=?, last_scan_id=? WHERE id=?",
+                                (now, scan_id, existing["id"]))
+                self.db.execute("UPDATE files SET status='present', last_seen=? WHERE release_id=? "
+                                "AND status!='present'", (now, existing["id"]))
             cls = existing["user_class"] or existing["auto_class"]
             stats.by_class[cls] = stats.by_class.get(cls, 0) + 1
             return
@@ -448,6 +511,8 @@ class Scanner:
                      _review_state(verdict.cls), rid))
             else:
                 stats.releases_new += 1
+                if len(stats.new_names) < 20:
+                    stats.new_names.append(rel.name)
                 rid = self.db.execute(
                     "INSERT INTO releases(root_id, path, name, is_dir, parsed, video_count, total_size,"
                     " content_sig, auto_class, auto_confidence, auto_anime_id, auto_reasons, candidates,"

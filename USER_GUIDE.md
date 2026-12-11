@@ -24,6 +24,8 @@ Passing a directory to `scan` registers it and scans the supplied paths. Reuse t
 
 In the TUI, press `S` (shown in the footer) to rescan every enabled root in the background while you keep working. Progress appears in the title bar, and the Library and Review tabs refresh when the scan ends. The Home tab shows when the last scan finished. The TUI also starts this scan by itself at launch when the last one is more than `auto_scan_hours` old (12 by default; set it to `0` in `config.toml` to turn this off). Scans only read your folders. The GUI Dashboard has a **Scan all roots** button.
 
+While the TUI is open, it checks for new downloads every `quick_scan_seconds` (60 by default; `0` turns it off). The check lists only the top level of each root, which takes milliseconds, and scans just the entries that are new, were modified since the previous check, or held an unfinished download. New shows appear in Library or Review within a minute, with a notification. Only full scans mark removed releases as missing. Unchanged releases are cheap in full scans too: their file rows aren't rewritten, so a rescan costs little more than walking the folders.
+
 ## Review classifications
 
 AnimeHound combines catalog matches, origin metadata, filename cues, and file composition. Inspect probable and uncertain results in Review, including the reasons and alternate matches. The classifier uses these default thresholds after scoring. Strong policy penalties and composition checks also affect the verdict.
@@ -86,7 +88,7 @@ Explicit unsupported link operations are blocked. Partial files or incomplete re
 
 ### Torrent clients and relocation
 
-Configure qBittorrent, Transmission, Deluge, or rTorrent in setup or with `torrents add-client --name NAME --kind KIND --url URL`. Put client passwords under `[torrent_clients.NAME]` in `secrets.toml` or use `--password-stdin`. Each client can map remote path prefixes to local paths with its `path_map` config. The longest matching prefix wins.
+Configure qBittorrent, Transmission, Deluge, or rTorrent in setup or with `torrents add-client --name NAME --kind KIND --url URL`. Put client passwords under `[torrent_clients.NAME]` in `secrets.toml` or use `--password-stdin`. Each client can map remote path prefixes to local paths with its `path_map` config. The longest matching prefix wins. Torrents you send to qBittorrent from AnimeHound download in sequential order with the first and last pieces first, so you can start watching early. Set `sequential = false` under `[downloads]` in `config.toml` to turn this off. Other clients ignore the setting.
 
 `animehound torrents sync` gets versions, torrent status, paths, and file membership without changing the client. `torrents list` reads that local snapshot. Ownership is managed if the snapshot matches files or a content path. If unmatched and all enabled clients synced successfully within six hours, it is unmanaged. With no fresh successful sync, unmatched `torrent` and `incoming` entries are unknown and direct moves are blocked. The manager treats unmatched `media` and `library` entries as unmanaged even when clients are unconfigured or unreachable.
 

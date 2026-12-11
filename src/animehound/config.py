@@ -151,6 +151,7 @@ class DownloadSettings(BaseModel):
     save_path: str | None = None             # local path; default: first torrent/incoming root
     category: str | None = "anime"           # client category/label ("" = none)
     start_paused: bool = False
+    sequential: bool = True                  # qBittorrent: download in order (watch while downloading)
     nyaa_category: str = "1_2"               # 1_2 = Anime - English-translated, 1_0 = all anime
     nyaa_filter: int = 0                     # 0 all, 1 no remakes, 2 trusted only
     xdcc_dir: str | None = None              # where XDCC files are written; default: save_path
@@ -193,6 +194,9 @@ class Settings(BaseModel):
     # the TUI rescans (read-only) in the background at startup when the last
     # scan is older than this many hours; 0 turns it off
     auto_scan_hours: float = 12.0
+    # while the TUI is open, check this often (seconds) for new downloads: lists only
+    # the top level of each folder and scans what's new or modified; 0 turns it off
+    quick_scan_seconds: int = 60
     show_mascot: bool = True
 
 

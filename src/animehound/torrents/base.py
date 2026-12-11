@@ -100,9 +100,11 @@ class TorrentClient(ABC):
         """Assign a category/label/tag named ``label`` (client-appropriate mechanism)."""
 
     def add_torrent(self, url: str, save_path: str | None = None, category: str | None = None,
-                    paused: bool = False) -> None:
+                    paused: bool = False, sequential: bool = False) -> None:
         """Add a torrent by magnet link or .torrent URL (the client fetches it).
-        Only called when the user explicitly picks a download."""
+        Only called when the user explicitly picks a download. ``sequential``
+        (download pieces in order, so episodes can be watched while downloading)
+        is honoured where the client supports it (qBittorrent) and ignored elsewhere."""
         raise TorrentClientError(f"{self.kind}: adding torrents is not supported")
 
     def close(self) -> None:

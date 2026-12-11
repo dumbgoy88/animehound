@@ -91,7 +91,7 @@ class RTorrentClient(TorrentClient):
         self._rpc("d.start", info_hash.upper())
 
     def add_torrent(self, url: str, save_path: str | None = None, category: str | None = None,
-                    paused: bool = False) -> None:
+                    paused: bool = False, sequential: bool = False) -> None:
         cmds = [f'd.directory.set="{save_path}"'] if save_path and '"' not in save_path else []
         if category and '"' not in category:
             cmds.append(f'd.custom1.set="{category}"')

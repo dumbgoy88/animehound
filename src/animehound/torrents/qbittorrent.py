@@ -135,7 +135,7 @@ class QBittorrentClient(TorrentClient):
         self._action("start", info_hash, fallback="resume")
 
     def add_torrent(self, url: str, save_path: str | None = None, category: str | None = None,
-                    paused: bool = False) -> None:
+                    paused: bool = False, sequential: bool = False) -> None:
         data = {"urls": url}
         if save_path:
             data["savepath"] = save_path
@@ -143,6 +143,9 @@ class QBittorrentClient(TorrentClient):
             data["category"] = category
         if paused:
             data["paused"] = data["stopped"] = "true"
+        if sequential:
+            # pieces in order + first/last piece first, so playback can start early
+            data["sequentialDownload"] = data["firstLastPiecePrio"] = "true"
         r = self._request("POST", "torrents/add", data=data)
         if r.text.strip().lower().startswith("fails"):
             raise TorrentClientError("qBittorrent rejected the torrent (already added or invalid)")
