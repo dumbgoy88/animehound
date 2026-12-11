@@ -8,6 +8,7 @@ in this module touches the filesystem except :meth:`Organizer.apply`.
 from __future__ import annotations
 
 import os
+import stat
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -271,9 +272,15 @@ class Organizer:
         old = [r["id"] for r in self.db.query(
             "SELECT id FROM plans WHERE id<? AND destination=? AND status IN ('draft','approved') ORDER BY id",
             (plan_id, dest_root))]
-        if not old:
-            return 0
         decided: dict[tuple, str] = {}
+        # a rejection sticks: whatever you rejected in any earlier plan stays rejected
+        # (select it and press a to approve it after all)
+        for r in self.db.query("SELECT i.source_path, i.dest_path, i.operation FROM plan_items i "
+                               "JOIN plans p ON p.id=i.plan_id WHERE p.id<? AND p.destination=? "
+                               "AND i.status='rejected'", (plan_id, dest_root)):
+            decided[(r["source_path"], r["dest_path"], r["operation"])] = "rejected"
+        if not old and not decided:
+            return 0
         for pid in old:  # newer plans override older ones
             for r in self.db.query("SELECT source_path, dest_path, operation, status FROM plan_items "
                                    "WHERE plan_id=? AND status IN ('approved','rejected')", (pid,)):
@@ -286,7 +293,9 @@ class Organizer:
                 if st:
                     self.db.execute("UPDATE plan_items SET status=? WHERE id=?", (st, it["id"]))
                     n += 1
-            self.db.execute(f"UPDATE plans SET status='cancelled' WHERE id IN ({','.join('?' * len(old))})", old)
+            if old:
+                self.db.execute(f"UPDATE plans SET status='cancelled' WHERE id IN ({','.join('?' * len(old))})",
+                                old)
             if self.db.scalar("SELECT 1 FROM plan_items WHERE plan_id=? AND status='approved' LIMIT 1", (plan_id,)):
                 self.db.execute("UPDATE plans SET status='approved' WHERE id=?", (plan_id,))
         return n
@@ -340,13 +349,14 @@ class Organizer:
                 fp = ParsedRelease.model_validate_json(f["parsed"]) if f["parsed"] else None
                 vals = dict(values)
                 if fp:
-                    vals.update(episode=fp.episode, season=fp.season or values.get("season"))
+                    vals.update(episode=fp.episode,
+                                season=fp.season if fp.season is not None else values.get("season"))
                 new = episode_filename(vals, f["ext"] or "mkv", opts.naming_convention)
-                if new and fp and (fp.episode is not None or values.get("format") == "Movies"):
+                if new and fp and not fp.is_extra and (fp.episode is not None or values.get("format") == "Movies"):
                     rel_parts[-1] = sanitize_component(new, windows_safe=windows_safe)
                     if opts.naming_convention in ("jellyfin", "plex", "kodi") and fp.episode is not None \
                             and values.get("format") != "Movies":
-                        season = int(fp.season or values.get("season") or 1)
+                        season = int(fp.season if fp.season is not None else (values.get("season") or 1))
                         rel_parts.insert(-1, f"Season {season:02d}")
             try:
                 dest = safe_join(dest_root, *comps, *rel_parts)
@@ -358,17 +368,33 @@ class Organizer:
             conflict = None
             if block:
                 warnings.append(block)
-            if dest in planned:
-                conflict = "another planned file targets the same destination"
+            placed = self._already_placed(f, dest_root)
+            twin = None if placed else self._library_twin(f, dest_root, dest)
+            if placed and os.path.abspath(placed) != os.path.abspath(dest):
+                # organized before, into a folder it no longer maps to (e.g. the release was
+                # re-matched): it's in the library already, so don't link/copy it a second time
+                conflict = (f"already organized at {os.path.relpath(placed, dest_root)} "
+                            f"(would now go to {os.path.relpath(dest, dest_root)})")
+            elif twin and os.path.abspath(twin) != os.path.abspath(dest):
+                conflict = (f"already organized (same name and size: a second copy of this release is at "
+                            f"{os.path.relpath(twin, dest_root)})")
+            elif placed:
+                conflict = "already organized (same file)"
             elif os.path.lexists(dest):
                 try:
                     dst = os.lstat(dest)
                     if (dst.st_dev, dst.st_ino) == (f["dev"], f["inode"]):
                         conflict = "already organized (same file)"
+                    elif stat.S_ISREG(dst.st_mode) and dst.st_size == f["size"]:
+                        # same name and size already in the library: another download of the
+                        # same release (e.g. on a second drive). Skipped; nothing is touched.
+                        conflict = "already organized (same name and size: a second copy of this release)"
                     else:
                         conflict = "destination file already exists (never overwritten)"
                 except OSError:
                     conflict = "destination exists"
+            elif dest in planned:
+                conflict = "another planned file targets the same destination"
             planned[dest] = f["id"]
             extra = f["size"] if op == "copy" or (op == "move" and not caps.same_filesystem) else 0
             if op == "move" and not caps.same_filesystem:
@@ -392,6 +418,46 @@ class Organizer:
             summary.blocked += bool(block)
             summary.seeding_affected += bool(op == "move" and own.managed)
         return out
+
+    def _already_placed(self, f, dest_root: str) -> str | None:
+        """Where this source file already sits in the library under ``dest_root``, if
+        anywhere: a hardlink to it (same inode, from the library scan) or a copy/reflink
+        an earlier plan made that is still there unchanged (from the journal)."""
+        prefix = dest_root.rstrip("/") + "/"
+        if f["inode"] is not None:
+            for row in self.db.query("SELECT path FROM files WHERE dev=? AND inode=? AND status='present' "
+                                     "AND substr(path, 1, ?)=? AND path!=?",
+                                     (f["dev"], f["inode"], len(prefix), prefix, f["path"])):
+                try:
+                    st = os.lstat(row["path"])
+                except OSError:
+                    continue
+                if (st.st_dev, st.st_ino) == (f["dev"], f["inode"]):
+                    return row["path"]
+        for j in self.db.query("SELECT dest, dst_inode, dst_size, dst_mtime_ns FROM op_journal WHERE source=? "
+                               "AND state='committed' AND op IN ('hardlink','copy','reflink') "
+                               "AND substr(dest, 1, ?)=? ORDER BY id DESC", (f["path"], len(prefix), prefix)):
+            try:
+                st = os.lstat(j["dest"])
+            except OSError:
+                continue
+            if (st.st_ino, st.st_size, st.st_mtime_ns) == (j["dst_inode"], j["dst_size"], j["dst_mtime_ns"]) \
+                    or (st.st_dev, st.st_ino) == (f["dev"], f["inode"]):
+                return j["dest"]
+        return None
+
+    def _library_twin(self, f, dest_root: str, dest: str) -> str | None:
+        """A file with this file's name and size in the same show folder of the library:
+        another download of the same release (e.g. on a second drive) is already
+        organized. Read-only lookup."""
+        show = os.path.relpath(dest, dest_root).split(os.sep, 1)[0]
+        prefix = os.path.join(dest_root, show) + "/"
+        name = os.path.basename(f["path"])
+        for row in self.db.query("SELECT path FROM files WHERE size=? AND status='present' AND "
+                                 "substr(path, 1, ?)=? AND path!=?", (f["size"], len(prefix), prefix, f["path"])):
+            if os.path.basename(row["path"]) == name and os.path.isfile(row["path"]):
+                return row["path"]
+        return None
 
     def _choose_op(self, strategy: str, own: Ownership, caps: Capabilities, root_kind: str, f,
                    incomplete: bool) -> tuple[str, str | None]:

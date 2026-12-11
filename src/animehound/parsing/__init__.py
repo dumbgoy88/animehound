@@ -56,6 +56,14 @@ _GENERIC_DIRS = {"season", "seasons", "extras", "extra", "specials", "special", 
                  "downloads", "complete", "completed", "anime", "movies", "tv"}
 _EXTRA_DIRS = {"extras", "extra", "bonus", "nced", "ncop", "menu", "menus", "scans", "featurettes",
                "fonts", "creditless", "pv", "cm", "trailers"}
+# folders holding bonus material: "Extra Sp", "NC OP ED", "Bonus Disc", "Omake"...
+_EXTRA_DIR_RE = re.compile(r"\b(?:extras?|bonus(?:es)?|omake|tokuten|creditless|featurettes|nc\s*(?:op|ed)s?|"
+                           r"ncop|nced|non[\s-]?credit)\b|^nc$", re.I)
+# files named like bonus material: "Show - Extra #1", "Bonus 02", "NCOP1"
+_EXTRA_FILE_RE = re.compile(r"\b(?:extra|bonus|omake)\s*#?\s*\d+\b|\bnc(?:op|ed)\s*\d*\b|\bcreditless\b", re.I)
+# folders of specials/OVAs inside a release: their episode numbers are not the main
+# series' (Specials/Ep01 is not episode 1), so they get season 0
+_SPECIAL_DIR_RE = re.compile(r"(?:^|[\s_.\-\[(&+])(?:specials?|sps?|ovas?|oads?|oavs?)(?:$|[\s_.\-\])&+])", re.I)
 
 
 def file_kind(name: str) -> str:
@@ -303,15 +311,18 @@ def _parse_path(rel_path: str | PurePosixPath, *, is_dir: bool = False) -> Parse
         leaf_name = leaf_name[: leaf_name.rfind(".")]
     leaf = parse_name(leaf_name, is_dir=is_dir)
     parents = [p for p in reversed(parts[:-1])]
-    if any(p.lower() in _EXTRA_DIRS for p in parents):
+    if (any(p.lower() in _EXTRA_DIRS or _EXTRA_DIR_RE.search(p) for p in parents)
+            or (not is_dir and _EXTRA_FILE_RE.search(leaf_name))):
         leaf.is_extra = True
+    elif leaf.season is None and not is_dir and any(_SPECIAL_DIR_RE.search(p) for p in parents):
+        leaf.season = 0
     leaf_has_title = bool(leaf.title) and not re.fullmatch(
         r"(?:e?p?\s*\d+(?:v\d)?|episode\s*\d+|第?\d+[話话])", leaf.title, re.I)
     for p in parents:
         low = p.lower().strip()
         sm = re.fullmatch(r"(?:season|s)\s*0*(\d{1,2})", low)
         if sm:
-            leaf.season = leaf.season or int(sm.group(1))
+            leaf.season = int(sm.group(1)) if leaf.season is None else leaf.season
             continue
         if low in _GENERIC_DIRS:
             continue
@@ -321,7 +332,7 @@ def _parse_path(rel_path: str | PurePosixPath, *, is_dir: bool = False) -> Parse
         leaf.source = leaf.source or pp.source
         leaf.resolution = leaf.resolution or pp.resolution
         leaf.has_japanese = leaf.has_japanese or pp.has_japanese
-        if pp.season and not leaf.season:
+        if pp.season and leaf.season is None:
             leaf.season = pp.season
         if not leaf_has_title:
             leaf.title_candidates = pp.title_candidates + [

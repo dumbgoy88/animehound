@@ -106,7 +106,8 @@ def render_template(template: str, values: dict, *, windows_safe: bool = False) 
 
 def episode_filename(values: dict, ext: str, convention: str) -> str | None:
     """Optional standardized filename (only when renaming is enabled)."""
-    title, ep, season = values.get("title"), values.get("episode"), values.get("season") or 1
+    title, ep, season = values.get("title"), values.get("episode"), values.get("season")
+    season = 1 if season is None else season   # 0 = specials (S00Exx)
     if not title:
         return None
     if values.get("format") == "MOVIE" or ep is None:

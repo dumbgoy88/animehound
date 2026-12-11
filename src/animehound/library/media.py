@@ -93,6 +93,10 @@ def probe_files(db: Database, file_ids: list[int] | None = None, *, only_missing
 # Playback
 # ---------------------------------------------------------------------------
 
+def _season(d: dict) -> int:
+    return 1 if d["season"] is None else d["season"]
+
+
 def episode_files(db: Database, anime_id: int, *, include_extras: bool = False) -> list[dict]:
     """Playable files for an anime: main episodes in order (one per episode number;
     hardlinked copies collapsed), optionally followed by extras (Bonus/NCOP/...).
@@ -118,16 +122,18 @@ def episode_files(db: Database, anime_id: int, *, include_extras: bool = False) 
         pr = json.loads(d.pop("parsed") or "{}")
         d["is_extra"] = bool(pr.get("is_extra"))
         d["release"] = os.path.basename(d.pop("release_path"))
-        d["watched"] = d["episode"] in watched and not d["is_extra"]
+        d["watched"] = d["episode"] in watched and not d["is_extra"] and d["season"] != 0
         if d["is_extra"]:
             extras.append(d)
             continue
-        key = (d["season"] or 1, d["episode"]) if d["episode"] is not None else d["path"]
+        key = (_season(d), d["episode"]) if d["episode"] is not None else d["path"]
         if key in seen_ep:
             continue  # another release of the same episode
         seen_ep.add(key)
         main.append(d)
-    main.sort(key=lambda d: (d["season"] or 1, d["episode"] if d["episode"] is not None else 1e9, d["path"]))
+    # specials (season 0) after the main series
+    main.sort(key=lambda d: (_season(d) == 0, _season(d), d["episode"] if d["episode"] is not None else 1e9,
+                             d["path"]))
     extras.sort(key=lambda d: d["path"])
     return main + (extras if include_extras else [])
 
@@ -135,6 +141,8 @@ def episode_files(db: Database, anime_id: int, *, include_extras: bool = False) 
 def next_unwatched(db: Database, anime_id: int) -> dict | None:
     watched = {r[0] for r in db.query("SELECT episode FROM watch_progress WHERE anime_id=?", (anime_id,))}
     for f in episode_files(db, anime_id):
+        if f["season"] == 0:
+            continue   # specials are listed, but "next episode" means the main series
         if f["episode"] is None or f["episode"] not in watched:
             return f
     return None
@@ -233,12 +241,12 @@ class PlayerSession:
 
 
 def mark_watched_by_path(db: Database, path: str) -> bool:
-    r = db.one("SELECT f.episode, f.parsed, r.eff_anime_id AS anime_id FROM files f JOIN release_effective r "
+    r = db.one("SELECT f.episode, f.season, f.parsed, r.eff_anime_id AS anime_id FROM files f JOIN release_effective r "
                "ON r.id=f.release_id WHERE f.path=?", (path,))
     if not r or r["anime_id"] is None or r["episode"] is None:
         return False
-    if json.loads(r["parsed"] or "{}").get("is_extra"):
-        return False  # bonus/NCOP numbering is not the episode numbering
+    if json.loads(r["parsed"] or "{}").get("is_extra") or r["season"] == 0:
+        return False  # bonus/NCOP/specials numbering is not the episode numbering
     from . import Library
     Library(db).mark_episode(r["anime_id"], r["episode"])
     return True

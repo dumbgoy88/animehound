@@ -387,3 +387,49 @@ def test_plan_reports_releases_scanned_after_it(db, settings, scanned, tmp_path)
     assert org.newer_releases(pid) == 1
     fresh = org.create_plan(PlanOptions(destination=str(dest)))
     assert org.newer_releases(fresh) == 0
+
+
+def test_organized_files_never_come_back(db, settings, scanned, tmp_path):
+    """Once a release is in the library it stays done: after being re-matched to another
+    show, with a second download of it elsewhere, and rejections stick across applies."""
+    import shutil
+    src, dest, _ = scanned
+    org = Organizer(db, settings)
+    pid = org.create_plan(PlanOptions(destination=str(dest)))
+    org.approve(pid, safe_only=True)
+    pending = [i for i in org.items(pid) if i["status"] == "pending"]
+    if pending:
+        org.reject(pid, [pending[0]["id"]])
+    org.apply(pid)
+    done = [i for i in org.items(pid) if i["status"] == "done"]
+    assert done
+    Scanner(db, settings).scan()                                 # library folder gets indexed
+
+    # 1) the release is re-matched to a different anime: it's already in the library
+    rid = done[0]["release_id"]
+    other = db.scalar("SELECT id FROM anime WHERE id != ? ORDER BY id LIMIT 1", (done[0]["anime_id"],))
+    db.execute("UPDATE releases SET user_anime_id=? WHERE id=?", (other, rid))
+    # 2) a second, identical download of another release on a "second drive"
+    dup_src = next(i for i in done if i["release_id"] != rid)
+    rel_path = db.scalar("SELECT path FROM releases WHERE id=?", (dup_src["release_id"],))
+    drive2 = tmp_path / "drive2"
+    drive2.mkdir()
+    sc = Scanner(db, settings)
+    if os.path.isdir(rel_path):
+        shutil.copytree(rel_path, drive2 / os.path.basename(rel_path))
+    else:
+        shutil.copy2(rel_path, drive2 / os.path.basename(rel_path))
+    sc.add_root(str(drive2))
+    sc.scan()
+
+    pid2 = org.create_plan(PlanOptions(destination=str(dest)))
+    items = org.items(pid2)
+    moved = [i for i in items if i["release_id"] == rid]
+    assert moved and all(i["status"] == "skipped" and i["conflict"].startswith("already organized at")
+                         for i in moved)
+    second = [i for i in items if i["source_path"].startswith(str(drive2))]
+    assert second and all(i["status"] == "skipped" and "second copy" in i["conflict"] for i in second), [(i["status"], i["conflict"], i["dest_path"][-50:]) for i in second]
+    if pending:
+        again = next(i for i in items if i["source_path"] == pending[0]["source_path"])
+        assert again["status"] == "rejected"                     # rejection survived the apply
+    assert not [i for i in items if i["status"] == "pending" and i["release_id"] in (rid,)]

@@ -304,7 +304,9 @@ class EpisodePicker(ModalScreen):
         t.clear()
         for i, f in enumerate(self.files):
             ep = "extra" if f["is_extra"] else (f"{f['episode']:g}" if f["episode"] is not None else "?")
-            if f.get("season") and f["season"] > 1 and not f["is_extra"]:
+            if f.get("season") == 0 and not f["is_extra"]:
+                ep = f"SP{ep}"
+            elif f.get("season") and f["season"] > 1 and not f["is_extra"]:
                 ep = f"S{f['season']}E{ep}"
             t.add_row(Text(ep, style=LAV if f["is_extra"] else ""), "✓" if f["watched"] else "",
                       os.path.basename(f["path"])[:80], f["release"][:40], key=str(i))
@@ -345,7 +347,7 @@ class EpisodePicker(ModalScreen):
 
     def action_toggle_watched(self) -> None:
         i = self._current()
-        if i is None or self.files[i]["is_extra"] or self.files[i]["episode"] is None:
+        if i is None or self.files[i]["is_extra"] or self.files[i]["episode"] is None or self.files[i]["season"] == 0:
             return
         f = self.files[i]
         self.core.library.mark_episode(self.anime_id, f["episode"], not f["watched"])

@@ -286,3 +286,38 @@ def test_quick_scan_rechecks_young_releases_written_in_place(db, settings, lib):
     os.utime(show, ns=(old, old))
     st = sc.quick_scan(time.time() + 1)
     assert st.releases_changed == 1
+
+
+def test_extras_and_specials_never_shadow_episodes():
+    from animehound.parsing import parse_path
+    extra = parse_path("Extra Sp/Sample Show - Extra #1.mkv")
+    assert extra.is_extra
+    assert parse_path("NC OP ED/Show NCOP1.mkv").is_extra
+    sp = parse_path("Specials/[G] Show - 02.mkv")
+    assert not sp.is_extra and sp.season == 0
+    assert parse_path("Season 1/Specials/[G] Show - S00E01.mkv").season == 0
+    assert parse_path("Season 2/Show - 05.mkv").season == 2
+    ep = parse_path("Sample Show. - 01.mkv")
+    assert ep.episode == 1 and not ep.is_extra and ep.season is None
+    assert parse_path("Sparkle/Show - 01.mkv").season is None      # "sp" inside a word is not specials
+
+
+def test_episode_list_puts_real_episodes_first(db, settings, tmp_path):
+    from animehound.library.media import episode_files
+    root = tmp_path / "t"
+    show = root / "[Grp] Sousou no Frieren (BD)"
+    for rel in ["Extra Sp/Sousou no Frieren - Extra #1.mkv", "Extra Sp/Sousou no Frieren - Extra #2.mkv",
+                "Specials/[Grp] Sousou no Frieren - 01.mkv",
+                "[Grp] Sousou no Frieren - 01.mkv", "[Grp] Sousou no Frieren - 02.mkv"]:
+        (show / rel).parent.mkdir(parents=True, exist_ok=True)
+        (show / rel).write_bytes(b"x" * 1024)
+    sc = Scanner(db, settings)
+    sc.add_root(str(root))
+    sc.scan()
+    aid = db.scalar("SELECT coalesce(user_anime_id, auto_anime_id) FROM releases")
+    assert aid
+    files = episode_files(db, aid, include_extras=True)
+    names = [os.path.basename(f["path"]) for f in files]
+    assert names[:2] == ["[Grp] Sousou no Frieren - 01.mkv", "[Grp] Sousou no Frieren - 02.mkv"]
+    assert files[2]["season"] == 0                                  # the special, after the series
+    assert [f["is_extra"] for f in files[3:]] == [True, True]

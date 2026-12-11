@@ -40,7 +40,7 @@ CONTAINER_NAMES = {"anime", "tv", "movies", "series", "shows", "downloads", "com
 MAX_DEPTH = 12
 # Bump when parsing/matching/classification logic changes: the next scan then re-checks
 # every release (automatic verdicts only -- user corrections are never touched).
-CLASSIFIER_VERSION = 3
+CLASSIFIER_VERSION = 4
 log = logging.getLogger("animehound.scanner")
 
 
