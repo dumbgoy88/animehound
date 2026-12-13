@@ -194,6 +194,10 @@ Run `animehound embed` with `[ai] enabled = true` and a configured embedding-cap
 
 `ask` works with a rule-based parser. With `[ai] enabled = true` and an OpenAI-compatible endpoint, it can also ask a model to interpret the query. Suggestions are grounded in catalog IDs and known tags before the local recommender runs. Use `--no-llm` to keep parsing local. The default endpoint is `http://127.0.0.1:11434/v1`. See [provider and endpoint disclosures](SOURCES.md#what-leaves-the-machine).
 
+## Search and download
+
+In the TUI, press `8` (or F8) for the **Search** tab. Type a name and press Enter. AnimeHound searches nyaa.si and the XDCC indexes at the same time and lists each source's results as soon as they arrive, nyaa first. Press `ctrl+t` to cycle between both, nyaa only, and XDCC only. The choice is saved as `downloads.search_mode`. When both are searched, the `downloads.search_resolution` word is sent to nyaa only, because XDCC pack names rarely include it. Dimmed rows are releases you already have: a scanned torrent hash, a matching folder or video file name, or an earlier send. Press Enter on a result to get it after a confirmation. A nyaa result goes to your torrent client, and an XDCC pack is downloaded over IRC into `downloads.xdcc_dir`. `ctrl+d` shows progress. The `D` key in Library and Discover opens the same search for the selected show. Only the search text is sent to nyaa and the XDCC indexes.
+
 ## Check completeness and duplicates
 
 `animehound completeness --franchises` compares parsed episode numbers with catalog counts and reports related catalog titles you lack. Treat ambiguous numbering and untyped franchise relationships as estimates. The report is per anime entry. The duplicate report compares releases of the same title and groups paths that share an inode. Run `animehound duplicates --physical` to look for separately stored files with matching fingerprints. Candidate size groups start with videos of at least 50 MiB. Add `--full-hash` to verify contents. Duplicate cleanup is report-only.

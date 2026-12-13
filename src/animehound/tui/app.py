@@ -1,6 +1,6 @@
 """AnimeHound TUI (Textual). Keyboard-first; works in any terminal.
 
-Global keys: 1-7 switch screens, ? help, q quit. Lists use j/k, g/G (home/end),
+Global keys: 1-8 switch screens, ? help, q quit. Lists use j/k, g/G (home/end),
 space to select, and act on the selection (or the cursor row when nothing
 is selected).
 """
@@ -67,7 +67,7 @@ Button {{ margin: 0 1; }}
 HELP = """
 # AnimeHound keys
 
-**Global**: `1`/`F1` Dashboard · `2`/`F2` Library · `3`/`F3` Review · `4`/`F4` Organize · `5`/`F5` Discover · `6`/`F6` Duplicates · `7`/`F7` History · `?` help · `q` quit
+**Global**: `1`/`F1` Dashboard · `2`/`F2` Library · `3`/`F3` Review · `4`/`F4` Organize · `5`/`F5` Discover · `6`/`F6` Duplicates · `7`/`F7` History · `8`/`F8` Search · `?` help · `q` quit
 
 
 **Lists**: `j/k` move · `g/G` or `home/end` top/bottom · `space` select · `ctrl+a` select all visible · `/` search · `esc` clear selection
@@ -85,7 +85,10 @@ HELP = """
 
 **Discover (rapid review)**: `enter`/`R` run · `y` accept · `n` reject · `w` watchlist · `s` skip · `h` hide franchise
 `m` more like this · `l` less like this · `x` not anime · `v` already watched · `o` open info page · `u` undo
-`D` download: search nyaa (→ your torrent client) or XDCC (ctrl+t switches) · `ctrl+d` downloads & progress
+`D` download: search nyaa (→ your torrent client) and XDCC · `ctrl+d` downloads & progress
+
+**Search**: type a name, `enter` searches nyaa and XDCC at once; results show as each answers · `ctrl+t` cycles both / nyaa only / XDCC only (remembered)
+`enter` on a result gets it (asks first) · `ctrl+f` back to the search box · dimmed rows are ones you already have
 
 Scores are heuristic match scores, not probabilities.
 """
@@ -368,128 +371,180 @@ class EpisodePicker(ModalScreen):
         self.dismiss(None)
 
 
-class GetScreen(ModalScreen):
-    """Find a release on nyaa (sent to the torrent client) or XDCC (downloaded here)."""
-    BINDINGS = [Binding("escape", "close", "Close"), Binding("ctrl+t", "toggle_source", "nyaa/XDCC"),
-                Binding("tab", "toggle_focus", show=False)]
+class SearchView(Vertical):
+    """Search nyaa and XDCC together (or one of them; ctrl+t cycles) and get a
+    result with Enter. nyaa results go to the torrent client; XDCC downloads here.
+    Used by the Search tab and by the per-show Get dialog."""
+    BINDINGS = [Binding("ctrl+t", "cycle_source", "nyaa/XDCC/both"),
+                Binding("ctrl+f", "focus_query", "Edit search", show=False)]
 
-    def __init__(self, core: Core, anime_id: int | None, title: str, on_sent=None):
-        super().__init__()
+    def __init__(self, core: Core, *, query: str = "", anime_id: int | None = None, title: str = "",
+                 on_sent=None, autosearch: bool = False, id: str | None = None):
+        super().__init__(id=id)
         self.core, self.anime_id, self.title_, self.on_sent = core, anime_id, title, on_sent
-        self.source = "nyaa"
-        self.results: list = []
+        self.initial, self.autosearch = query, autosearch
+        self.mode = core.settings.downloads.search_mode
+        self.hits: list = []
+        self.state: dict[str, str] = {}
+        self._gen = 0
 
     def compose(self) -> ComposeResult:
-        from ..downloads import nyaa
-        with Vertical(classes="modal", id="get-modal"):
-            yield Static("", id="get-head")
-            yield Input(value=nyaa.default_query(self.title_, self.core.settings.downloads.search_resolution), id="get-q")
-            yield PaneTable(cursor_type="row", zebra_stripes=True, id="get-table")
-            yield Static("", id="get-status")
+        yield Static("", classes="search-head")
+        yield Input(value=self.initial, placeholder="anime name (Enter to search)", classes="search-q")
+        yield PaneTable(cursor_type="row", zebra_stripes=True, classes="search-table")
+        yield Static("", classes="search-status")
 
     def on_mount(self) -> None:
-        m = self.query_one("#get-modal")
-        m.styles.width = "95%"
-        m.styles.height = "90%"
+        t = self.query_one(".search-table", DataTable)
+        t.add_columns("via", "title", "size", "seeds / bot", "date", "")
         self._head()
-        self.action_search()
+        if self.autosearch and self.initial.strip():
+            self.action_search()
+        else:
+            self._status()
 
+    # -- header / status --------------------------------------------------------
     def _head(self) -> None:
         dl = self.core.settings.downloads
-        if self.source == "nyaa":
-            where = (f"→ sent to your torrent client ({(self.core.settings.torrent_clients or [None])[0].name if self.core.settings.torrent_clients else 'none configured!'})"
-                     f", category '{dl.category or '-'}'")
-        else:
-            from ..downloads import Downloads
-            where = f"→ downloaded over IRC into {Downloads(self.core).xdcc_dir() or '(no folder set)'}"
-        self.query_one("#get-head", Static).update(
-            f"[b {PINK}]{self.title_}[/]   source: [b]{'nyaa.si' if self.source == 'nyaa' else 'XDCC'}[/b] "
-            f"[dim](ctrl+t switches)[/dim]  {where}\n[dim]edit the search and press Enter · enter on a result "
-            f"to get it · esc close[/dim]")
+        mode = {"both": "nyaa + XDCC", "nyaa": "nyaa only", "xdcc": "XDCC only"}[self.mode]
+        client = self.core.settings.torrent_clients[0].name if self.core.settings.torrent_clients else "none configured!"
+        from ..downloads import Downloads
+        lines = [f"{'[b ' + PINK + ']' + _e(self.title_) + '[/]   ' if self.title_ else ''}"
+                 f"searching: [b]{mode}[/b] [dim](ctrl+t switches)[/dim]"]
+        if self.mode != "xdcc":
+            lines.append(f"[dim]nyaa → your torrent client ({_e(client)}), category '{_e(dl.category or '-')}'[/dim]")
+        if self.mode != "nyaa":
+            lines.append(f"[dim]XDCC → downloaded over IRC into {_e(Downloads(self.core).xdcc_dir() or '(no folder set)')}[/dim]")
+        lines.append("[dim]Enter searches · Enter on a result gets it (asks first) · ctrl+f back to the search box[/dim]")
+        self.query_one(".search-head", Static).update("\n".join(lines))
 
-    def action_toggle_source(self) -> None:
-        self.source = "xdcc" if self.source == "nyaa" else "nyaa"
-        q = self.query_one("#get-q", Input)
-        if self.source == "xdcc":
-            q.value = q.value.replace(" 1080p", "").strip()
+    def _status(self) -> None:
+        if not self.state:
+            self.query_one(".search-status", Static).update("[dim]type a name and press Enter[/dim]")
+            return
+        parts = []
+        for src in ("nyaa", "xdcc"):
+            if src in self.state:
+                parts.append(f"{'nyaa' if src == 'nyaa' else 'XDCC'}: {self.state[src]}")
+        have = sum(1 for h in self.hits if h.have)
+        if have:
+            parts.append(f"[dim]{have} you already have (dimmed)[/dim]")
+        self.query_one(".search-status", Static).update("   ".join(parts))
+
+    # -- actions ------------------------------------------------------------------
+    def action_cycle_source(self) -> None:
+        from ..downloads.search import next_mode
+        self.mode = next_mode(self.mode)
+        self.core.settings.downloads.search_mode = self.mode
+        try:
+            self.core.save_settings()
+        except Exception as e:  # noqa: BLE001 - the toggle still works for this session
+            _log.warning("could not save search mode: %s", e)
         self._head()
-        self.action_search()
+        if self.query_one(".search-q", Input).value.strip():
+            self.action_search()
 
-    def action_toggle_focus(self) -> None:
-        t, q = self.query_one("#get-table"), self.query_one("#get-q", Input)
-        (q if t.has_focus else t).focus()
+    def action_focus_query(self) -> None:
+        self.query_one(".search-q", Input).focus()
 
-    @on(Input.Submitted, "#get-q")
-    def _submitted(self) -> None:
+    def focus_default(self) -> None:
+        t = self.query_one(".search-table", DataTable)
+        (t if t.row_count else self.query_one(".search-q", Input)).focus()
+
+    @on(Input.Submitted, ".search-q")
+    def _submitted(self, e: Input.Submitted) -> None:
+        e.stop()
         self.action_search()
 
     def action_search(self) -> None:
-        self.query_one("#get-status", Static).update("[dim]searching…[/dim]")
-        self._search(self.query_one("#get-q", Input).value.strip(), self.source)
+        from ..downloads.search import sources_for
+        q = self.query_one(".search-q", Input).value.strip()
+        if not q:
+            return
+        self._gen += 1
+        self.hits = []
+        self.state = {s: "searching…" for s in sources_for(self.mode)}
+        self.query_one(".search-table", DataTable).clear()
+        self._status()
+        res = self.core.settings.downloads.search_resolution
+        for src in sources_for(self.mode):
+            sq = q
+            if src == "xdcc" and res:   # pack names rarely carry the resolution the way torrents do
+                sq = " ".join(w for w in q.split() if w.lower() != res.lower()) or q
+            self._run(self._gen, src, sq)
 
-    @work(thread=True, exclusive=True, group="get-search")
-    def _search(self, query: str, source: str) -> None:
+    def _run(self, gen: int, src: str, query: str) -> None:
+        self.run_worker(lambda: self._one(gen, src, query), thread=True, group=f"search-{src}",
+                        exclusive=True, exit_on_error=False)
+
+    def _one(self, gen: int, src: str, query: str) -> None:
         from ..downloads import Downloads
+        from ..downloads.search import HaveIndex, run_one, to_hits
         d = Downloads(self.core)
+        res, errs = run_one(d, src, query)
         try:
-            if source == "nyaa":
-                res, errs = d.nyaa_search(query), {}
-            else:
-                res, errs = d.xdcc_search(query)
-                res.sort(key=lambda p: p.name.lower())
-        except Exception as e:  # network errors are shown, not raised
-            self.app.call_from_thread(self.query_one("#get-status", Static).update, f"[red]search failed: {e}[/]")
-            return
-        self.app.call_from_thread(self._show, res, errs, source)
+            have = HaveIndex(self.core.db)
+        except Exception:  # noqa: BLE001 - marking is a nicety
+            have = None
+        hits = to_hits(src, res, have)
+        self.app.call_from_thread(self._arrived, gen, src, hits, errs)
 
-    def _show(self, res, errs, source) -> None:
-        from ..downloads import human_size
-        self.results = res
-        t = self.query_one("#get-table", DataTable)
-        t.clear(columns=True)
-        if source == "nyaa":
-            t.add_columns("title", "size", "S", "L", "done", "date", "")
-            for i, r in enumerate(res):
-                date = time.strftime("%Y-%m-%d", time.localtime(r.published)) if r.published else ""
-                t.add_row(Text(r.title[:110], style=MINT if r.trusted else ("#888888" if r.remake else "")),
-                          r.size_text, Text(str(r.seeders), style="green" if r.seeders else "red"), str(r.leechers),
-                          str(r.downloads), date, "trusted" if r.trusted else ("remake" if r.remake else ""), key=str(i))
-        else:
-            t.add_columns("file", "size", "bot", "pack", "network", "via")
-            for i, p in enumerate(res):
-                t.add_row(p.name[:100], p.size_text or human_size(p.size), p.bot, f"#{p.pack}", p.network,
-                          p.source, key=str(i))
-        err = "  ".join(f"[yellow]{k}: {_e(v[:80])}[/]" for k, v in errs.items())
-        self.query_one("#get-status", Static).update(f"{len(res)} results  {err}")
-        if res:
-            t.focus()
+    def _arrived(self, gen: int, src: str, hits: list, errs: dict) -> None:
+        if gen != self._gen:
+            return      # an older search finished late
+        err = "  ".join(f"[yellow]{_e(k)}: {_e(v[:80])}[/]" for k, v in errs.items())
+        self.state[src] = f"{len(hits)} results" + (f" {err}" if err else "")
+        order = {"nyaa": 0, "xdcc": 1}
+        self.hits = sorted(self.hits + hits, key=lambda h: order[h.source])
+        t = self.query_one(".search-table", DataTable)
+        cur = t.cursor_row if t.row_count else 0
+        had_focus = t.has_focus
+        t.clear()
+        for i, h in enumerate(self.hits):
+            date = time.strftime("%Y-%m-%d", time.localtime(h.published)) if h.published else ""
+            style = "#666666" if h.have else (MINT if h.good else ("#888888" if h.weak else ""))
+            tag = "have" if h.have else ("trusted" if h.good else ("remake" if getattr(h.item, "remake", False) else ""))
+            t.add_row(Text("nyaa" if h.source == "nyaa" else "XDCC", style=PINK if h.source == "nyaa" else LAV),
+                      Text(h.title[:110], style=style), h.size_text, h.info, date, tag, key=str(i))
+        if t.row_count:
+            t.move_cursor(row=min(cur, t.row_count - 1))
+            if not had_focus and not self.query_one(".search-q", Input).has_focus:
+                t.focus()
+            elif self.query_one(".search-q", Input).has_focus and not any(
+                    v == "searching…" for v in self.state.values()):
+                t.focus()
+        self._status()
 
-    @on(DataTable.RowSelected, "#get-table")
+    @on(DataTable.RowSelected, ".search-table")
     def _pick(self, e: DataTable.RowSelected) -> None:
+        e.stop()
         i = int(e.row_key.value)
-        if i >= len(self.results):
+        if i >= len(self.hits):
             return
-        r = self.results[i]
+        h = self.hits[i]
         from ..downloads import Downloads, human_size
         d = Downloads(self.core)
-        if self.source == "nyaa":
+        r = h.item
+        have = "\n\n[You seem to have this already.]" if h.have else ""
+        if h.source == "nyaa":
             msg = (f"Send to your torrent client?\n\n{r.title}\n{r.size_text} · {r.seeders} seeders"
-                   f"\n\nsave to: {d.default_save_path() or '(client default)'}")
+                   f"\n\nsave to: {d.default_save_path() or '(client default)'}{have}")
         else:
             msg = (f"Download over XDCC?\n\n{r.name}\n{r.size_text or human_size(r.size)} from bot {r.bot} "
                    f"(pack #{r.pack}) on {r.network} {' '.join(r.channels)}\n\nsave to: {d.xdcc_dir()}\n"
-                   "Keep AnimeHound open until it finishes (progress: ctrl+d).")
+                   f"Keep AnimeHound open until it finishes (progress: ctrl+d).{have}")
 
         def go(ok: bool | None) -> None:
             if ok:
-                self._get(r)
+                self._get(h)
         self.app.push_screen(Confirm(msg), go)
 
-    def _get(self, r) -> None:
+    def _get(self, h) -> None:
         from ..downloads import Downloads
         d = Downloads(self.core)
+        r = h.item
         try:
-            if self.source == "nyaa":
+            if h.source == "nyaa":
                 client = d.send_to_client(r, self.anime_id)
                 self.app.notify(f"sent to {client}: {r.title[:80]}", title="Torrent added", timeout=6)
             else:
@@ -508,8 +563,39 @@ class GetScreen(ModalScreen):
         if self.on_sent:
             self.on_sent()
 
+
+class GetScreen(ModalScreen):
+    """Find a release for one show (nyaa → torrent client, XDCC → downloaded here)."""
+    BINDINGS = [Binding("escape", "close", "Close")]
+
+    def __init__(self, core: Core, anime_id: int | None, title: str, on_sent=None):
+        super().__init__()
+        self.core, self.anime_id, self.title_, self.on_sent = core, anime_id, title, on_sent
+
+    def compose(self) -> ComposeResult:
+        from ..downloads import nyaa
+        with Vertical(classes="modal", id="get-modal"):
+            yield SearchView(self.core, query=nyaa.default_query(self.title_, self.core.settings.downloads.search_resolution),
+                             anime_id=self.anime_id, title=self.title_, on_sent=self.on_sent, autosearch=True)
+
+    def on_mount(self) -> None:
+        m = self.query_one("#get-modal")
+        m.styles.width = "95%"
+        m.styles.height = "90%"
+        self.query_one(SearchView).focus_default()
+
     def action_close(self) -> None:
         self.dismiss(None)
+
+
+class SearchPane(Vertical):
+    """Search tab: find anime you already know by name."""
+
+    def compose(self) -> ComposeResult:
+        yield SearchView(self.app.core, id="search-view")
+
+    def focus_default(self) -> None:
+        self.query_one(SearchView).action_focus_query()
 
 
 class DownloadsScreen(ModalScreen):
@@ -1694,9 +1780,10 @@ class AnimeHoundTUI(App):
         Binding("1", "tab('dash')", "Home", show=False), Binding("2", "tab('lib')", "Library", show=False),
         Binding("3", "tab('review')", "Review", show=False), Binding("4", "tab('org')", "Organize", show=False),
         Binding("5", "tab('disc')", "Discover", show=False), Binding("6", "tab('dup')", show=False),
-        Binding("7", "tab('hist')", show=False), Binding("question_mark", "help", "Help"),
+        Binding("7", "tab('hist')", show=False), Binding("8", "tab('search')", "Search", show=False),
+        Binding("question_mark", "help", "Help"),
         *[Binding(f"f{i}", f"tab('{t}')", show=False) for i, t in
-          enumerate(("dash", "lib", "review", "org", "disc", "dup", "hist"), 1)],
+          enumerate(("dash", "lib", "review", "org", "disc", "dup", "hist", "search"), 1)],
         Binding("S", "scan", "Scan"), Binding("ctrl+d", "downloads", "Downloads"), Binding("C", "catalog", show=False), Binding("q", "quit", "Quit"),
     ]
 
@@ -1721,6 +1808,8 @@ class AnimeHoundTUI(App):
                 yield DuplicatesPane()
             with TabPane("7 History", id="hist"):
                 yield HistoryPane()
+            with TabPane("8 Search", id="search"):
+                yield SearchPane()
         yield Footer()
 
     def on_mount(self) -> None:
@@ -1778,6 +1867,9 @@ class AnimeHoundTUI(App):
 
     def _focus_tab(self, tab: str) -> None:
         pane = self.query_one(f"#{tab}", TabPane)
+        if tab == "search":
+            self.query_one(SearchPane).focus_default()
+            return
         tables = pane.query(DataTable)
         if tables:
             tables.first().focus()

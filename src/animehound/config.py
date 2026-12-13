@@ -161,6 +161,7 @@ class DownloadSettings(BaseModel):
     xdcc_dir: str | None = None              # where XDCC files are written; default: save_path
     irc_nick: str | None = None              # default: random "ah" + hex
     search_resolution: str = ""              # appended to prefilled searches, e.g. "1080p" ("" = none)
+    search_mode: Literal["both", "nyaa", "xdcc"] = "both"   # Search tab / Get dialog sources (ctrl+t cycles)
 
 
 class PlayerSettings(BaseModel):
