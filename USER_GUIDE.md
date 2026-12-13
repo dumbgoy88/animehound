@@ -75,6 +75,8 @@ A custom `--template` is relative to the destination. Supported fields are `{tit
 
 **Media servers.** Point a Plex, Jellyfin, or Emby TV library at the destination folder itself, so each show folder sits at the top of the library. If an existing library is rooted at a parent folder (for example, the torrent folder that contains the destination), the server treats the whole destination as a single show and matches every file to one title. Exclude it from that library: for Plex, add a `.plexignore` containing `anime/*` (the destination folder's name) in the parent folder. Then give the destination its own library.
 
+AnimeHound can maintain that file for you: `animehound plexignore --add /path/to/plex-library-folder`. It keeps a marked block (`# BEGIN AnimeHound` … `# END AnimeHound`) in that folder's `.plexignore` that hides the destination and every raw download whose video files are all already in the organized library (as hardlinks, or as verified copies). Then each show is listed once, in the destination's library. Partly organized or unfinished downloads and anime movies stay visible. The block is rewritten after every apply and rollback, so undoing a plan makes its raw downloads visible again. Lines outside the block are never changed. `--dry-run` shows what would change, and `--remove` stops maintaining a folder. Plex applies the change at its next library scan.
+
 | Strategy | Planner behavior |
 | --- | --- |
 | `auto` | Hardlink if possible, otherwise reflink if possible, otherwise propose a full copy with a size warning. |

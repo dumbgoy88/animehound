@@ -111,6 +111,10 @@ class OrganizationSettings(BaseModel):
     naming_convention: Literal["plain", "jellyfin", "plex", "kodi"] = "plain"
     max_copy_bytes_without_confirm: int = 2 * 1024**3
     probable_min_confidence: float | None = 0.8   # organize 'probable' releases this sure (None = never)
+    # media-server library roots (e.g. a Plex TV library at the torrent folder) where AnimeHound
+    # keeps a managed block in .plexignore hiding the destination and fully organized raw downloads;
+    # refreshed after every apply and rollback. Empty = never touch any .plexignore.
+    plexignore_dirs: list[str] = Field(default_factory=list)
 
 
 class AutomationRule(BaseModel):

@@ -559,9 +559,20 @@ class Organizer:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise ValueError("another plan is being applied right now; wait for it to finish") from None
-            return self._apply(plan_id, cancel=cancel, progress=progress, log=log)
+            res = self._apply(plan_id, cancel=cancel, progress=progress, log=log)
         finally:
             lock.close()
+        self.refresh_media_ignores(log=log)
+        return res
+
+    def refresh_media_ignores(self, log: Callable[[str], None] | None = None) -> None:
+        """Rewrite the managed .plexignore blocks (no-op unless configured)."""
+        from .plexignore import refresh
+        for r in refresh(self.db, self.settings):
+            if log and r.written:
+                log(f"{r.path}: {len(r.entries)} hidden (+{len(r.added)} −{len(r.removed)})")
+            elif log and r.error:
+                log(f"{r.path}: not updated ({r.error})")
 
     def _apply(self, plan_id: int, *, cancel, progress, log) -> dict:
         plan = self.db.one("SELECT * FROM plans WHERE id=?", (plan_id,))

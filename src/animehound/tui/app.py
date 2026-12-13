@@ -1463,6 +1463,7 @@ class OrganizePane(ListPane):
                 res = rollback(self.app.core.db, plan_id=self.plan_id)
                 self.app.core.db.execute("UPDATE plan_items SET status='rolled_back' WHERE plan_id=? AND status='done'",
                                          (self.plan_id,))
+                self.app.core.organizer().refresh_media_ignores()
                 self.app.notify(f"rolled back {res.rolled_back}, failed {res.failed}")
                 self.reload()
         self.app.push_screen(Confirm(f"Undo {pre.rolled_back} operations? ({pre.failed} cannot be undone safely "

@@ -1172,6 +1172,7 @@ class HistoryPage(Page):
                                    AND operation!='catalog')
                     """, (pid, pid))
                     core.db.execute("UPDATE plans SET status=? WHERE id=?", ("partial" if pending else "rolled_back", pid))
+            core.organizer().refresh_media_ignores()
             return result
 
         def done(result):

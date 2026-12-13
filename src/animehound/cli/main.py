@@ -291,7 +291,49 @@ def cmd_rollback(app: App, a) -> int:
     if a.plan_id:
         app.db.execute("UPDATE plans SET status='rolled_back' WHERE id=?", (a.plan_id,))
         app.db.execute("UPDATE plan_items SET status='rolled_back' WHERE plan_id=? AND status='done'", (a.plan_id,))
+    app.organizer().refresh_media_ignores(log=lambda m: con.print(m))
     return 0 if res.failed == 0 else 1
+
+
+def cmd_plexignore(app: App, a) -> int:
+    """Show or refresh the managed .plexignore blocks; --add/--remove change which
+    folders AnimeHound maintains."""
+    from ..config import save_settings
+    from ..organize.plexignore import refresh
+    org_s = app.settings.organization
+    changed = False
+    for d in a.add or []:
+        d = os.path.normpath(os.path.abspath(os.path.expanduser(d)))
+        if not os.path.isdir(d):
+            err.print(f"not a folder: {d}")
+            return 2
+        if d not in org_s.plexignore_dirs:
+            org_s.plexignore_dirs.append(d)
+            changed = True
+    for d in a.remove or []:
+        d = os.path.normpath(os.path.abspath(os.path.expanduser(d)))
+        if d in org_s.plexignore_dirs:
+            org_s.plexignore_dirs.remove(d)
+            changed = True
+            con.print(f"no longer maintained: {d}/.plexignore (the file is left as it is; delete the "
+                      "AnimeHound block yourself if you want it gone)")
+    if changed:
+        save_settings(app.settings, app.paths)
+    if not org_s.plexignore_dirs:
+        con.print("No folders configured. Add your Plex library folder: animehound plexignore --add /path")
+        return 0
+    for r in refresh(app.db, app.settings, dry_run=a.dry_run):
+        if r.error:
+            err.print(f"[red]{r.path}: {r.error}[/red]")
+            continue
+        state = "would change" if a.dry_run and (r.added or r.removed) else (
+            "updated" if r.written else "unchanged")
+        con.print(f"[bold]{r.path}[/bold]: {len(r.entries)} hidden; {state} (+{len(r.added)} −{len(r.removed)})")
+        for e in r.added[:a.limit]:
+            con.print(f"  [green]+ {e}[/green]")
+        for e in r.removed[:a.limit]:
+            con.print(f"  [red]− {e}[/red]")
+    return 0
 
 
 def cmd_duplicates(app: App, a) -> int:
@@ -812,6 +854,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--batch")
     s.add_argument("-y", "--yes", action="store_true")
     s.set_defaults(fn=cmd_rollback)
+
+    s = sub.add_parser("plexignore", help="hide organized anime's raw downloads from a media server library "
+                                          "rooted at the torrent folder (managed .plexignore block)")
+    s.add_argument("--add", action="append", metavar="DIR", help="maintain DIR/.plexignore (a Plex library folder)")
+    s.add_argument("--remove", action="append", metavar="DIR", help="stop maintaining DIR/.plexignore")
+    s.add_argument("--dry-run", action="store_true", help="show what would change without writing")
+    s.add_argument("--limit", type=int, default=40, help="list at most this many added/removed entries")
+    s.set_defaults(fn=cmd_plexignore)
 
     s = sub.add_parser("duplicates", help="duplicate releases and files (report only)")
     s.add_argument("--physical", action="store_true", help="also look for physically duplicated files")

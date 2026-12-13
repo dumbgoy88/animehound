@@ -973,6 +973,7 @@ class OrganizePage(Page):
         res = rollback(self.core.db, plan_id=self.plan_id)
         self.core.db.execute("UPDATE plan_items SET status='rolled_back' WHERE plan_id=? AND status='done'", (self.plan_id,))
         self.core.db.execute("UPDATE plans SET status='rolled_back' WHERE id=?", (self.plan_id,))
+        self.core.organizer().refresh_media_ignores()
         QMessageBox.information(self, "Rollback", f"rolled back {res.rolled_back}, failed {res.failed}\n" +
                                 "\n".join(m for m in res.messages if m.startswith(("UNSAFE", "failed")))[:2000])
         self.activate()
