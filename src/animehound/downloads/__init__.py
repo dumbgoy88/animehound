@@ -11,6 +11,7 @@ import logging
 import os
 import threading
 import time
+from dataclasses import dataclass
 from typing import Callable
 
 from ..db import jdump
@@ -18,6 +19,30 @@ from . import nyaa, xdcc
 
 log = logging.getLogger("animehound.downloads")
 _cancel: dict[int, threading.Event] = {}
+
+
+@dataclass
+class SendResult:
+    id: int
+    status: str              # sent | waiting (client offline, sent later) | failed (client refused it)
+    client: str | None
+    message: str
+
+    def describe(self, title: str) -> str:
+        if self.status == "sent":
+            return f"sent to {self.client}: {title}"
+        if self.status == "waiting":
+            return (f"torrent client not reachable: kept on the downloads list (ctrl+d) and sent when "
+                    f"it's back: {title}")
+        return f"{self.message}: {title} (still on the downloads list; retry there)"
+
+
+def _short(e: Exception) -> str:
+    return (str(e) or type(e).__name__).splitlines()[0][:160]
+
+
+def _magnet(info_hash: str, title: str) -> str:
+    return nyaa.NyaaResult(title, "", "", info_hash, 0, "", 0, 0, 0, False, False, None, "").magnet
 
 
 class Downloads:
@@ -61,7 +86,8 @@ class Downloads:
         res = nyaa.search(query, category=self.cfg.nyaa_category, filter_=self.cfg.nyaa_filter)
         return sorted(res, key=lambda r: (-r.seeders, -(r.published or 0)))
 
-    def send_to_client(self, result: nyaa.NyaaResult, anime_id: int | None = None) -> str:
+    def _client(self):
+        """(client, config, local save path, client-side save path); raises when unreachable."""
         tm = self.app.torrents()
         clients = tm.configured()
         if not clients:
@@ -72,13 +98,81 @@ class Downloads:
         client_save = unmap_path(save, cfg.path_map) if save else None
         cl = tm.client(cfg)
         cl.test_connection()
-        cl.add_torrent(result.magnet, save_path=client_save, category=self.cfg.category or None,
+        return cl, cfg, save, client_save
+
+    def _add(self, cl, magnet: str, client_save: str | None) -> None:
+        cl.add_torrent(magnet, save_path=client_save, category=self.cfg.category or None,
                        paused=self.cfg.start_paused, sequential=self.cfg.sequential)
-        self._record("nyaa", result.title, anime_id, {"info_hash": result.info_hash, "view": result.view_url,
-                                                     "client": cfg.name, "save_path": client_save}, "sent",
-                     total=result.size, path=save)
-        log.info("sent to %s: %s (%s) -> %s", cfg.name, result.title, result.info_hash, client_save)
-        return cfg.name
+
+    def send_to_client(self, result: nyaa.NyaaResult, anime_id: int | None = None) -> SendResult:
+        """Hand a nyaa result to the torrent client. It always lands on the downloads
+        list: 'sent', or 'waiting' when the client can't be reached (sent later by
+        retry_waiting), or 'failed' when the client refused it."""
+        detail = {"info_hash": result.info_hash, "view": result.view_url, "magnet": result.magnet}
+        did = self.db.scalar(
+            "SELECT id FROM downloads WHERE source='nyaa' AND status IN ('waiting','failed') "
+            "AND json_extract(detail,'$.info_hash')=? ORDER BY id DESC LIMIT 1", (result.info_hash,))
+        if did is None:
+            did = self._record("nyaa", result.title, anime_id, detail, "waiting", total=result.size)
+        return self._send_row(did, result.title, detail)
+
+    def _send_row(self, did: int, title: str, detail: dict, *, client=None) -> SendResult:
+        now = time.time()
+        try:
+            cl, cfg, save, client_save = client or self._client()
+        except Exception as e:  # noqa: BLE001 - client offline: keep it on the list
+            msg = f"waiting for the torrent client ({_short(e)})"
+            self.db.execute("UPDATE downloads SET status='waiting', message=?, updated_at=? WHERE id=?",
+                            (msg[:300], now, did))
+            log.info("torrent client unavailable, kept on the downloads list: %s (%s)", title, _short(e))
+            return SendResult(did, "waiting", None, msg)
+        magnet = detail.get("magnet") or _magnet(detail.get("info_hash", ""), title)
+        try:
+            self._add(cl, magnet, client_save)
+        except Exception as e:  # noqa: BLE001 - the client said no; shown on the list, retryable
+            msg = f"{cfg.name} refused it: {_short(e)}"
+            self.db.execute("UPDATE downloads SET status='failed', message=?, updated_at=? WHERE id=?",
+                            (msg[:300], now, did))
+            log.warning("torrent not added: %s (%s)", title, e)
+            return SendResult(did, "failed", cfg.name, msg)
+        detail = dict(detail, client=cfg.name, save_path=client_save)
+        self.db.execute("UPDATE downloads SET status='sent', message=NULL, detail=?, path=?, updated_at=? WHERE id=?",
+                        (jdump(detail), save, now, did))
+        log.info("sent to %s: %s (%s) -> %s", cfg.name, title, detail.get("info_hash"), client_save)
+        return SendResult(did, "sent", cfg.name, "")
+
+    def waiting(self) -> list[dict]:
+        return [dict(r) for r in self.db.query(
+            "SELECT * FROM downloads WHERE source='nyaa' AND status='waiting' ORDER BY id")]
+
+    def retry(self, ids: list[int] | None = None) -> list[SendResult]:
+        """Send waiting torrents (or the given waiting/failed ones) to the client.
+        Connects once; if the client is still offline they all stay waiting."""
+        if ids is None:
+            rows = self.waiting()
+        else:
+            q = ",".join("?" * len(ids))
+            rows = [dict(r) for r in self.db.query(
+                f"SELECT * FROM downloads WHERE source='nyaa' AND status IN ('waiting','failed') AND id IN ({q}) "
+                "ORDER BY id", tuple(ids))]
+        if not rows:
+            return []
+        try:
+            client = self._client()
+        except Exception as e:  # noqa: BLE001
+            msg = f"waiting for the torrent client ({_short(e)})"
+            for r in rows:
+                self.db.execute("UPDATE downloads SET status='waiting', message=?, updated_at=? WHERE id=?",
+                                (msg[:300], time.time(), r["id"]))
+            return [SendResult(r["id"], "waiting", None, msg) for r in rows]
+        return [self._send_row(r["id"], r["title"], json.loads(r["detail"] or "{}"), client=client) for r in rows]
+
+    def remove(self, download_id: int) -> bool:
+        """Take a waiting or failed torrent off the to-send list (nothing is deleted on disk)."""
+        return self.db.execute(
+            "UPDATE downloads SET status='cancelled', message='removed from the list', updated_at=? "
+            "WHERE id=? AND source='nyaa' AND status IN ('waiting','failed')",
+            (time.time(), download_id)).rowcount > 0
 
     # -- xdcc ------------------------------------------------------------------
     def xdcc_search(self, query: str) -> tuple[list[xdcc.XdccPack], dict[str, str]]:
@@ -158,4 +252,4 @@ def human_size(n) -> str:
     return f"{n:.1f} PiB"
 
 
-__all__ = ["Downloads", "nyaa", "xdcc", "human_size", "json"]
+__all__ = ["Downloads", "SendResult", "nyaa", "xdcc", "human_size", "json"]

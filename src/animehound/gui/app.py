@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QListWidget, Q
                                QMessageBox, QStackedWidget, QWidget)
 
 from ..core import App as Core, setup_logging
-from .common import BG2, LAV, PINK, Artwork, button, stylesheet
+from .common import BG2, LAV, PINK, Artwork, button, run_bg, stylesheet
 from .downloads import DownloadsDialog
 
 # 16x16 pixel-art shiba (palette indices) -- the optional mascot.
@@ -110,6 +110,35 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Ready")
         self.nav.setCurrentRow(0)
         QTimer.singleShot(200, self.first_run_check)
+        self._sending_waiting = False
+        self.waiting_timer = QTimer(self)
+        self.waiting_timer.setInterval(60_000)
+        self.waiting_timer.timeout.connect(self.send_waiting)
+        self.waiting_timer.start()
+        QTimer.singleShot(3000, self.send_waiting)
+
+    def send_waiting(self) -> None:
+        """Torrents picked while the client was closed go out once it's reachable."""
+        from ..downloads import Downloads
+        from .downloads import summarize_retry
+        if self._sending_waiting:
+            return
+        try:
+            n = self.core.db.scalar("SELECT count(*) FROM downloads WHERE source='nyaa' AND status='waiting'")
+        except Exception:
+            return
+        if not n:
+            return
+        self._sending_waiting = True
+
+        def done(results):
+            self._sending_waiting = False
+            if any(r.status != "waiting" for r in results):
+                self.statusBar().showMessage(summarize_retry(results), 15000)
+
+        def failed(_msg):
+            self._sending_waiting = False
+        run_bg(self, lambda core, _p: Downloads(core).retry(None), done, on_error=failed)
 
     def mascot_pixmap(self, size: int) -> QPixmap:
         return mascot_pixmap(size)

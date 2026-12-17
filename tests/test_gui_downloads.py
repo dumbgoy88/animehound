@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox
 
 from animehound.config import TorrentClientConfig, get_paths
 from animehound.core import App
-from animehound.downloads import Downloads
+from animehound.downloads import Downloads, SendResult
 from animehound.downloads.nyaa import NyaaResult
 from animehound.downloads.xdcc import XdccPack
 from animehound.gui import app as gui_app, downloads, pages
@@ -53,7 +53,7 @@ def test_get_dialog_search_and_send(gui_core, monkeypatch):
 
     def send_to_client(_downloads, release, aid):
         sent.append((release, aid))
-        return "preferred"
+        return SendResult(1, "sent", "preferred", "")
 
     def confirm(_parent, _title, text):
         confirmations.append(text)

@@ -53,7 +53,7 @@ class HaveIndex:
         self.names: set[str] = set()
         for (h,) in db.query("SELECT lower(torrent_hash) FROM releases WHERE torrent_hash IS NOT NULL"):
             self.hashes.add(h)
-        for (d,) in db.query("SELECT detail FROM downloads WHERE source='nyaa' AND status!='failed'"):
+        for (d,) in db.query("SELECT detail FROM downloads WHERE source='nyaa' AND status NOT IN ('failed','cancelled')"):
             try:
                 h = (json.loads(d or "{}").get("info_hash") or "").lower()
             except ValueError:

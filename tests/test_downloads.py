@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import ipaddress
 import os
 import socket
@@ -244,3 +245,72 @@ def test_sends_are_sequential_by_default(tmp_path, monkeypatch):
     app.settings.downloads.sequential = False
     Downloads(app).send_to_client(r)
     assert sent[-1]["sequential"] is False
+
+
+def test_torrents_picked_while_client_is_closed_wait_and_go_out_later(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANIMEHOUND_HOME", str(tmp_path / "home"))
+    from animehound.core import App
+    from animehound.downloads import Downloads
+    from animehound.downloads.search import HaveIndex
+    from animehound.torrents.manager import TorrentManager
+
+    state = {"up": False, "refuse": set()}
+    added = []
+
+    class Fake:
+        def test_connection(self):
+            if not state["up"]:
+                raise OSError("[Errno 111] Connection refused")
+
+        def add_torrent(self, url, **kw):
+            if any(h in url for h in state["refuse"]):
+                raise RuntimeError("Fails.")
+            added.append(url)
+    app = App()
+    app.settings.torrent_clients = [TorrentClientConfig(name="qb", kind="qbittorrent", url="http://qb.local")]
+    monkeypatch.setattr(TorrentManager, "client", lambda self, cfg: Fake())
+    d = Downloads(app)
+    a = nyaa.NyaaResult("Show A", "", "", "a" * 40, 10, "10 B", 1, 0, 0, True, False, None, "1_2")
+    b = nyaa.NyaaResult("Show B", "", "", "b" * 40, 20, "20 B", 1, 0, 0, True, False, None, "1_2")
+    c = nyaa.NyaaResult("Show C", "", "", "c" * 40, 30, "30 B", 1, 0, 0, True, False, None, "1_2")
+
+    # client closed: nothing is lost, each pick is on the list as waiting (picking twice doesn't duplicate)
+    ra = d.send_to_client(a, None)
+    assert ra.status == "waiting" and "Connection refused" in ra.message
+    assert "kept on the downloads list" in ra.describe("Show A")
+    d.send_to_client(b)
+    d.send_to_client(a)
+    d.send_to_client(c)
+    assert [r["title"] for r in d.waiting()] == ["Show A", "Show B", "Show C"]
+    assert added == []
+    assert HaveIndex(app.db).nyaa(a)            # search marks it as already picked
+
+    # still closed: retry keeps them waiting
+    assert {r.status for r in d.retry()} == {"waiting"}
+
+    # removing one takes it off the to-send list
+    cid = next(r["id"] for r in d.waiting() if r["title"] == "Show C")
+    assert d.remove(cid) and not d.remove(cid)
+    assert not HaveIndex(app.db).nyaa(c)
+
+    # client back: everything waiting goes out with its magnet; one refusal is kept as failed
+    state["up"], state["refuse"] = True, {"b" * 40}
+    res = {r.id: r for r in d.retry()}
+    assert sorted(r.status for r in res.values()) == ["failed", "sent"]
+    assert len(added) == 1 and "a" * 40 in added[0] and "dn=Show%20A" in added[0]
+    assert d.waiting() == []
+    rows = {r["title"]: r for r in d.list()}
+    assert rows["Show A"]["status"] == "sent" and rows["Show A"]["message"] is None
+    assert json.loads(rows["Show A"]["detail"])["client"] == "qb"
+    assert rows["Show B"]["status"] == "failed" and "refused" in rows["Show B"]["message"]
+    assert rows["Show C"]["status"] == "cancelled"
+
+    # a failed one isn't retried automatically, only when picked again
+    assert d.retry() == []
+    state["refuse"] = set()
+    assert [r.status for r in d.retry([rows["Show B"]["id"]])] == ["sent"]
+    assert len(added) == 2
+
+    # with the client up, a send is immediate
+    e = nyaa.NyaaResult("Show E", "", "", "e" * 40, 1, "1 B", 1, 0, 0, True, False, None, "1_2")
+    assert d.send_to_client(e).status == "sent" and len(added) == 3

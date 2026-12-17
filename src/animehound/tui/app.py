@@ -89,6 +89,7 @@ HELP = """
 
 **Search**: type a name, `enter` searches nyaa and XDCC at once; results show as each answers · `ctrl+t` cycles both / nyaa only / XDCC only (remembered)
 `enter` on a result gets it (asks first) · `ctrl+f` back to the search box · dimmed rows are ones you already have
+Torrents picked while the client is closed wait in `ctrl+d` and go out once it's reachable · there: `a` send all waiting, `r` send selected again, `c` remove
 
 Scores are heuristic match scores, not probabilities.
 """
@@ -545,8 +546,12 @@ class SearchView(Vertical):
         r = h.item
         try:
             if h.source == "nyaa":
-                client = d.send_to_client(r, self.anime_id)
-                self.app.notify(f"sent to {client}: {r.title[:80]}", title="Torrent added", timeout=6)
+                res = d.send_to_client(r, self.anime_id)
+                if res.status == "sent":
+                    self.app.notify(res.describe(r.title[:80]), title="Torrent added", timeout=6)
+                else:
+                    self.app.notify(res.describe(r.title[:80]), title="Not sent yet",
+                                    severity="warning", timeout=10)
             else:
                 app = self.app
 
@@ -599,12 +604,14 @@ class SearchPane(Vertical):
 
 
 class DownloadsScreen(ModalScreen):
-    BINDINGS = [Binding("escape,q", "close", "Close"), Binding("c", "cancel_dl", "Cancel download")]
+    BINDINGS = [Binding("escape,q", "close", "Close"), Binding("c", "cancel_dl", "Cancel / remove"),
+                Binding("r", "retry", "Send again"), Binding("a", "retry_all", "Send all waiting")]
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal", id="dl-modal"):
-            yield Static("[b]Downloads[/b]  [dim]c cancel selected XDCC · esc close · torrents continue in your "
-                         "client[/dim]")
+            yield Static("[b]Downloads[/b]  [dim]r send selected torrent again · a send all waiting · "
+                         "c cancel XDCC / remove a waiting torrent · esc close[/dim]")
+            yield Static("", id="dl-waiting")
             yield RowTable(cursor_type="row", zebra_stripes=True, id="dl-table")
 
     def on_mount(self) -> None:
@@ -628,21 +635,43 @@ class DownloadsScreen(ModalScreen):
                 bar = "█" * int(frac * 20) + "░" * (20 - int(frac * 20))
                 pct = f"{bar} {frac:5.1%} {human_size(r['received'])}/{human_size(r['total'])}"
             elif r["source"] == "nyaa":
-                pct = "in torrent client"
+                pct = {"sent": "in torrent client", "waiting": "not sent yet",
+                       "failed": "not sent"}.get(r["status"], "")
             color = {"done": MINT, "sent": MINT, "failed": "red", "cancelled": "#888888"}.get(r["status"], PEACH)
             t.add_row(str(r["id"]), r["source"], Text(r["status"], style=color), pct, r["title"][:70],
                       (r["message"] or r["path"] or "")[-60:], key=str(r["id"]))
         if t.row_count:
             t.move_cursor(row=min(cur, t.row_count - 1))
+        n = len(Downloads(self.app.core).waiting())
+        self.query_one("#dl-waiting", Static).update(
+            f"[{PEACH}]{n} torrent(s) waiting for your torrent client: sent automatically once it's reachable "
+            f"(or press a)[/]" if n else "")
+
+    def _selected(self) -> int | None:
+        t = self.query_one(DataTable)
+        if not t.row_count:
+            return None
+        return int(t.coordinate_to_cell_key(t.cursor_coordinate).row_key.value)
 
     def action_cancel_dl(self) -> None:
         from ..downloads import Downloads
-        t = self.query_one(DataTable)
-        if not t.row_count:
+        did = self._selected()
+        if did is None:
             return
-        did = int(t.coordinate_to_cell_key(t.cursor_coordinate).row_key.value)
-        ok = Downloads(self.app.core).cancel(did)
-        self.app.notify("cancelling…" if ok else "not running in this session")
+        d = Downloads(self.app.core)
+        if d.remove(did):
+            self.app.notify("removed from the list")
+        else:
+            self.app.notify("cancelling…" if d.cancel(did) else "not running in this session")
+        self.refresh_rows()
+
+    def action_retry(self) -> None:
+        did = self._selected()
+        if did is not None:
+            self.app.send_waiting([did])
+
+    def action_retry_all(self) -> None:
+        self.app.send_waiting(None)
 
     def action_close(self) -> None:
         self.dismiss(None)
@@ -1828,6 +1857,9 @@ class AnimeHoundTUI(App):
             self.action_scan(auto=True)
         if self.core.settings.quick_scan_seconds > 0:
             self.set_interval(max(10, self.core.settings.quick_scan_seconds), self._quick_tick)
+        self._sending_waiting = False
+        self.set_interval(60, self._waiting_tick)
+        self.set_timer(3, self._waiting_tick)
 
     def push_screen(self, screen, callback=None, wait_for_dismiss=False):
         """Kitty image placements draw above modals: clear covers first and
@@ -1931,6 +1963,48 @@ class AnimeHoundTUI(App):
     _scan_cancel: threading.Event | None = None
     _quick_running = False
     _quick_since: float | None = None   # start of the previous check; entries modified after it are rescanned
+
+    def _waiting_tick(self) -> None:
+        """Torrents picked while the client was closed go out once it's reachable."""
+        try:
+            n = self.core.db.scalar("SELECT count(*) FROM downloads WHERE source='nyaa' AND status='waiting'")
+        except Exception:
+            return
+        if n:
+            self.send_waiting(None, quiet=True)
+
+    def send_waiting(self, ids: list[int] | None, quiet: bool = False) -> None:
+        if self._sending_waiting:
+            return
+        self._sending_waiting = True
+        self._send_waiting(ids, quiet)
+
+    @work(thread=True, group="send-waiting")
+    def _send_waiting(self, ids: list[int] | None, quiet: bool) -> None:
+        from ..downloads import Downloads
+        core = None
+        try:
+            core = Core(paths=self.core.paths)
+            results = Downloads(core).retry(ids)
+        except Exception as e:  # noqa: BLE001
+            results, err = [], str(e)
+        else:
+            err = ""
+        finally:
+            if core is not None:
+                core.db.close()
+            self._sending_waiting = False
+        sent = [r for r in results if r.status == "sent"]
+        failed = [r for r in results if r.status == "failed"]
+        if sent:
+            self.call_from_thread(self.notify, f"sent {len(sent)} waiting torrent(s) to {sent[0].client}",
+                                  title="Torrent added", timeout=8)
+        if failed:
+            self.call_from_thread(self.notify, f"{len(failed)} torrent(s) refused: {failed[0].message}",
+                                  severity="error", timeout=10)
+        if not quiet and not sent and not failed:
+            msg = err or (results[0].message if results else "nothing to send")
+            self.call_from_thread(self.notify, msg, severity="warning", timeout=8)
 
     def _quick_tick(self) -> None:
         if self._scan_cancel is not None or self._quick_running:

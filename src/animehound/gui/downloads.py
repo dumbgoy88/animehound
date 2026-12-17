@@ -222,11 +222,14 @@ class GetDialog(QDialog):
         self._set_sending(True)
         anime_id = self.anime_id
 
-        def done(client):
+        def done(res):
             self._set_sending(False)
             if self.on_sent:
                 self.on_sent()
-            QMessageBox.information(self, "Torrent added", f"sent to {client}: {result.title}")
+            if res.status == "sent":
+                QMessageBox.information(self, "Torrent added", res.describe(result.title))
+            else:
+                QMessageBox.warning(self, "Not sent yet", res.describe(result.title).replace("(ctrl+d)", "(Ctrl+D)"))
 
         run_bg(self, lambda core, _progress: Downloads(core).send_to_client(result, anime_id),
                done, on_error=lambda _msg: self._set_sending(False))
@@ -260,7 +263,8 @@ class DownloadsDialog(QDialog):
         self.setWindowTitle("Downloads")
         self.resize(1050, 440)
         layout = QVBoxLayout(self)
-        layout.addWidget(header("Downloads", "Torrents continue in your client."))
+        layout.addWidget(header("Downloads", "Torrents continue in your client. Torrents picked while it was "
+                                "closed wait here and are sent once it's reachable."))
         self.model = DictTableModel([
             ("id", "#"), ("source", "Via"), ("status", "Status"), ("progress", "Progress"),
             ("title", "Title"), ("info", "Info"),
@@ -276,7 +280,9 @@ class DownloadsDialog(QDialog):
         self.status = QLabel()
         layout.addWidget(self.status)
         actions = QHBoxLayout()
-        actions.addWidget(button("Cancel selected", self.cancel_selected, danger=True))
+        actions.addWidget(button("Send selected again", self.retry_selected))
+        actions.addWidget(button("Send all waiting", self.retry_all))
+        actions.addWidget(button("Cancel / remove selected", self.cancel_selected, danger=True))
         actions.addStretch()
         actions.addWidget(button("Close", self.accept))
         layout.addLayout(actions)
@@ -297,7 +303,7 @@ class DownloadsDialog(QDialog):
     @staticmethod
     def _progress(row) -> str:
         if row["source"] == "nyaa":
-            return "in torrent client"
+            return {"sent": "in torrent client", "waiting": "not sent yet", "failed": "not sent"}.get(row["status"], "")
         if row["source"] != "xdcc" or not row["total"]:
             return ""
         received = row["received"] or 0
@@ -323,6 +329,40 @@ class DownloadsDialog(QDialog):
 
     def cancel_selected(self) -> None:
         row = self.table.current_row()
-        if row:
+        if not row:
+            return
+        if self.downloads.remove(row["id"]):
+            self.status.setText("removed from the list")
+        else:
             cancelled = self.downloads.cancel(row["id"])
             self.status.setText("cancelling…" if cancelled else "not running in this session")
+        self.refresh_rows()
+
+    def retry_selected(self) -> None:
+        row = self.table.current_row()
+        if row:
+            self._retry([row["id"]])
+
+    def retry_all(self) -> None:
+        self._retry(None)
+
+    def _retry(self, ids) -> None:
+        self.status.setText("sending…")
+
+        def done(results):
+            self.status.setText(summarize_retry(results) or "nothing to send")
+            self.refresh_rows()
+        run_bg(self, lambda core, _p: Downloads(core).retry(ids), done)
+
+
+def summarize_retry(results) -> str:
+    sent = [r for r in results if r.status == "sent"]
+    failed = [r for r in results if r.status == "failed"]
+    parts = []
+    if sent:
+        parts.append(f"sent {len(sent)} waiting torrent(s) to {sent[0].client}")
+    if failed:
+        parts.append(f"{len(failed)} refused: {failed[0].message}")
+    if not parts and results:
+        parts.append(results[0].message)
+    return "; ".join(parts)

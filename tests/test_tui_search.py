@@ -114,3 +114,52 @@ async def test_search_tab(monkeypatch):
         await pilot.press("escape")
         await pilot.pause(0.1)
         assert sent == []
+
+
+@pytest.mark.asyncio
+async def test_picks_wait_for_the_torrent_client_and_go_out_from_downloads_screen(monkeypatch):
+    monkeypatch.setenv("ANIMEHOUND_TUI_TEXT_ONLY", "1")
+    from animehound.config import TorrentClientConfig
+    from animehound.core import App as Core
+    from animehound.torrents.manager import TorrentManager
+    from animehound.tui.app import AnimeHoundTUI, Confirm, DownloadsScreen, SearchView
+
+    up, added = [False], []
+
+    class Fake:
+        def test_connection(self):
+            if not up[0]:
+                raise OSError("Connection refused")
+
+        def add_torrent(self, url, **kw):
+            added.append(url)
+    monkeypatch.setattr(TorrentManager, "client", lambda self, cfg: Fake())
+    _fake(monkeypatch, [])
+    core = Core()
+    core.settings.downloads.search_mode = "nyaa"
+    core.settings.torrent_clients = [TorrentClientConfig(name="qb", kind="qbittorrent", url="http://qb.local")]
+    core.save_settings()                 # the background sender opens its own App from disk
+    app = AnimeHoundTUI(core)
+    async with app.run_test(size=(180, 50)) as pilot:
+        await pilot.press("8")
+        view = app.query_one(SearchView)
+        for ch in "Sample":
+            await pilot.press(ch)
+        await pilot.press("enter")
+        table = view.query_one(".search-table")
+        assert await _wait(pilot, lambda: table.row_count == 2)
+        table.focus()
+        await pilot.press("enter")
+        assert await _wait(pilot, lambda: isinstance(app.screen, Confirm))
+        await pilot.press("y")
+        assert await _wait(pilot, lambda: len(Downloads(core).waiting()) == 1)
+        assert added == []
+
+        await pilot.press("ctrl+d")
+        assert await _wait(pilot, lambda: isinstance(app.screen, DownloadsScreen))
+        banner = str(app.screen.query_one("#dl-waiting").render())
+        assert "1 torrent(s) waiting" in banner
+        up[0] = True
+        await pilot.press("a")
+        assert await _wait(pilot, lambda: len(added) == 1)
+        assert await _wait(pilot, lambda: not Downloads(core).waiting())

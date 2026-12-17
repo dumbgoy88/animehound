@@ -660,8 +660,9 @@ def cmd_nyaa(app: App, a) -> int:
         r = res[a.send - 1]
         if not confirm(f"Send to torrent client: {r.title} ({r.size_text})?", a.yes):
             return 1
-        con.print(f"sent to {d.send_to_client(r)}")
-        return 0
+        res = d.send_to_client(r)
+        con.print(res.describe(r.title).replace(" (ctrl+d)", " (animehound downloads)"))
+        return 0 if res.status != "failed" else 1
     t = Table("#", "title", "size", "S", "L", "date")
     for i, r in enumerate(res[: a.limit], 1):
         t.add_row(str(i), r.title, r.size_text, str(r.seeders), str(r.leechers),
@@ -669,6 +670,33 @@ def cmd_nyaa(app: App, a) -> int:
                   style="green" if r.trusted else None)
     con.print(t)
     con.print("send one to your torrent client with: animehound nyaa QUERY --send N")
+    return 0
+
+
+def cmd_downloads(app: App, a) -> int:
+    from rich.markup import escape
+
+    from ..downloads import Downloads, human_size
+    d = Downloads(app)
+    if a.remove:
+        for did in a.remove:
+            con.print(f"#{did}: " + ("removed from the list" if d.remove(did) else "not a waiting or failed torrent"))
+        return 0
+    if a.retry is not None:
+        results = d.retry(a.retry or None)
+        if not results:
+            con.print("nothing waiting")
+        for r in results:
+            con.print(f"#{r.id}: {r.status}" + (f" to {r.client}" if r.status == "sent" else f" ({r.message})"))
+        return 0 if all(r.status == "sent" for r in results) else 1
+    t = Table("#", "via", "status", "size", "title", "info")
+    colors = {"sent": "green", "done": "green", "failed": "red", "waiting": "yellow", "cancelled": "dim"}
+    for r in d.list(a.limit):
+        t.add_row(str(r["id"]), r["source"], f"[{colors.get(r['status'], 'yellow')}]{r['status']}[/]",
+                  human_size(r["total"]) if r["total"] else "", escape(r["title"]), escape((r["message"] or "")[:60]))
+    con.print(t)
+    if d.waiting():
+        con.print("waiting torrents go out automatically while the TUI/GUI is open; or: animehound downloads --retry")
     return 0
 
 
@@ -1004,6 +1032,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("-y", "--yes", action="store_true")
     s.set_defaults(fn=cmd_nyaa)
 
+    s = sub.add_parser("downloads", help="list downloads; torrents picked while the client was closed wait here")
+    s.add_argument("--retry", nargs="*", type=int, metavar="ID",
+                   help="send waiting torrents now (all, or the given IDs; failed ones too when named)")
+    s.add_argument("--remove", nargs="+", type=int, metavar="ID", help="take waiting/failed torrents off the list")
+    s.add_argument("--limit", type=int, default=40)
+    s.set_defaults(fn=cmd_downloads)
     s = sub.add_parser("xdcc", help="search XDCC packs; --get N downloads one over IRC")
     s.add_argument("query", nargs="+")
     s.add_argument("--get", type=int)
