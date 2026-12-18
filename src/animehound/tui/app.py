@@ -47,7 +47,7 @@ DataTable {{ height: 1fr; }}
 DataTable > .datatable--cursor {{ background: #3b3150; }}
 #detail {{ width: 46%; border-left: tall {LAV}; padding: 0 1; }}
 .cover {{ width: 24; height: 16; margin: 0 1 1 0; }}
-#rate-banner {{ height: 1; padding: 0 1; background: #2c2438; }}
+#rate-banner, #rc-rate-banner {{ height: 1; padding: 0 1; background: #2c2438; }}
 #side {{ width: 46%; border-left: tall {LAV}; padding: 0 1; }}
 #org-progress-row {{ height: 1; display: none; }}
 #org-progress {{ width: 42; }}
@@ -84,7 +84,8 @@ HELP = """
 `ctrl+x` apply approved (asks to confirm) · `u` rollback this plan
 
 **Discover (rapid review)**: `enter`/`R` run · `y` accept · `n` reject · `w` watchlist · `s` skip · `h` hide franchise
-`m` more like this · `l` less like this · `x` not anime · `v` already watched · `o` open info page · `u` undo
+`m` more like this · `l` less like this · `x` not anime · `v` already watched · `r` + digit seen it and rate · `o` open info page · `u` undo
+Modes: **shelves** (rows: because you liked…, studios, themes, movie night, short binges…) · **seen_sweep** (famous titles: mark what you've seen) · **time_machine** (best of a year by season; type a year, or get a random one you've barely explored) · **taste_gaps** (themes, studios, decades you've under-explored)
 `D` download: search nyaa (→ your torrent client) and XDCC · `ctrl+d` downloads & progress
 
 **Search**: type a name, `enter` searches nyaa and XDCC at once; results show as each answers · `ctrl+t` cycles both / nyaa only / XDCC only (remembered)
@@ -1592,29 +1593,36 @@ class DiscoverPane(ListPane):
         Binding("h", "decide('hide_franchise')", "Hide fr."), Binding("m", "decide('more_like')", "More"),
         Binding("l", "decide('less_like')", "Less"), Binding("x", "decide('non_anime')", show=False),
         Binding("v", "decide('watched')", "Seen"), Binding("o", "open", "Open"), Binding("u", "undo", "Undo"),
-        Binding("D", "get", "Download"),
+        Binding("D", "get", "Download"), Binding("r", "start_rating", "Rate"),
     ]
     run_id: int | None = None
+    _rating_pending = False
 
     def compose(self) -> ComposeResult:
-        modes = ["general", "hidden_gems", "retro", "obscure_ova", "deep_cuts", "staff", "mood", "experimental",
-                 "roulette", "contrasting", "rediscover", "complete", "more_like", "combined"]
+        modes = [("shelves: rows of picks by theme", "shelves"), ("seen-it sweep: mark famous ones", "seen_sweep"),
+                 ("time machine: best of a year", "time_machine"), ("taste gaps: under-explored", "taste_gaps")]
+        modes += [(m, m) for m in ("general", "hidden_gems", "retro", "obscure_ova", "deep_cuts", "staff", "mood",
+                                   "experimental", "roulette", "contrasting", "rediscover", "complete", "more_like",
+                                   "combined")]
         with Horizontal(classes="bar"):
-            yield Select([(m, m) for m in modes], value="general", id="rc-mode", allow_blank=False)
+            yield Select(modes, value="shelves", id="rc-mode", allow_blank=False)
             yield Select([(str(n), n) for n in (25, 50, 100, 250, 500, 1000)], value=50, id="rc-count", allow_blank=False)
             yield Select([(o, o) for o in ("any", "mainstream", "less_mainstream", "hidden_gems", "obscure",
                                            "deep_cuts", "extremely_obscure")], value="any", id="rc-obs", allow_blank=False)
-            yield Input(placeholder="mood tags / decades / seed ids (e.g. surreal, cozy | 1990 | 123)", id="rc-extra")
-        yield Static("[dim]R = generate list (or Enter in the text box), then for each title:  y = want to watch "
-                     "(→ watchlist) · n = not interested · s = skip · v = seen it · h = hide franchise · "
-                     "m / l = more / less like this · u = undo.  Decisions are remembered; R again re-runs.[/dim]",
+            yield Input(placeholder="mood tags / decades / seed ids / a year for time machine "
+                                    "(e.g. surreal, cozy | 1990 | 123 | 1994)", id="rc-extra")
+        yield Static("[dim]R = generate (again = reshuffle), then for each title:  y = want to watch "
+                     "(→ watchlist) · n = not interested · s = skip · v = seen it · r + digit = seen it and rate · "
+                     "h = hide franchise · m / l = more / less like this · D = download · u = undo[/dim]",
                      classes="bar")
+        yield Static("", id="rc-rate-banner")
         with Horizontal():
             yield PaneTable(cursor_type="row", zebra_stripes=True)
             yield VerticalScroll(cover_widget("rc-cover"), Static("", id="rc-detail"), id="detail")
 
     def on_mount(self) -> None:
-        self.table.add_columns("#", "title", "year", "fmt", "match", "status")
+        self.table.add_columns("#", "shelf", "title", "year", "fmt", "match", "status")
+        self.query_one("#rc-rate-banner").display = False
         last = self.app.core.db.scalar("SELECT max(id) FROM rec_runs")
         if last:
             self.run_id = last
@@ -1628,21 +1636,23 @@ class DiscoverPane(ListPane):
         """R: run · F: fresh run -- same settings, but nothing shown in the previous run."""
         from ..recommend.engine import RecParams
         extra = self.query_one("#rc-extra", Input).value
-        moods, decades, seeds = [], [], []
+        moods, decades, seeds, year = [], [], [], None
+        mode = self.query_one("#rc-mode", Select).value
         for part in [x.strip() for x in extra.replace("|", ",").split(",") if x.strip()]:
-            if part.isdigit() and len(part) == 4 and part.endswith("0"):
+            if mode == "time_machine" and part.isdigit() and len(part) == 4:
+                year = int(part)
+            elif part.isdigit() and len(part) == 4 and part.endswith("0"):
                 decades.append(int(part))
             elif part.isdigit():
                 seeds.append(int(part))
             else:
                 moods.append(part)
-        mode = self.query_one("#rc-mode", Select).value
         if mode in ("more_like", "combined") and not seeds:
             lib = self.app.screen.query(LibraryPane)
             seeds = [int(k) for k in (lib.first().targets() if lib else [])]
         p = RecParams(mode=mode, count=self.query_one("#rc-count", Select).value,
                       obscurity=self.query_one("#rc-obs", Select).value, mood_tags=moods, decades=decades,
-                      seed_anime=seeds, avoid_runs=avoid_runs)
+                      seed_anime=seeds, avoid_runs=avoid_runs, year_min=year, year_max=year)
         self.app.notify("computing fresh recommendations (nothing from the last run)…" if avoid_runs
                         else "computing recommendations…")
         self._compute(p)
@@ -1669,11 +1679,16 @@ class DiscoverPane(ListPane):
                   "watched": ("👁 seen", LAV), "hide_franchise": ("🚫 franchise hidden", "#888888"),
                   "more_like": ("➕ more like this", PEACH), "less_like": ("➖ less like this", "#888888"),
                   "non_anime": ("not anime", "#888888")}
+        prev_shelf = None
         for i in items:
             label, color = labels.get(i["status"], (i["status"], ""))
             decided = i["status"] != "pending"
-            t.add_row(str(i["rank"]), Text(i["title"][:55], style="dim" if decided else ""), str(i["year"] or ""),
-                      i["format"] or "", f"{i['score']:.2f}", Text(label, style=color), key=str(i["anime_id"]))
+            shelf = i["explanation"].get("shelf") or ""
+            head = Text(shelf[:42], style=f"bold {PEACH}") if shelf != prev_shelf else Text("")
+            prev_shelf = shelf
+            t.add_row(str(i["rank"]), head, Text(i["title"][:55], style="dim" if decided else ""),
+                      str(i["year"] or ""), i["format"] or "", f"{i['score']:.2f}", Text(label, style=color),
+                      key=str(i["anime_id"]))
         if cur and cur in self.items:
             t.move_cursor(row=t.get_row_index(cur))
         pend = sum(1 for i in items if i["status"] == "pending")
@@ -1687,10 +1702,11 @@ class DiscoverPane(ListPane):
             return
         ex = i["explanation"]
         show_cover(self, "rc-cover", i["anime_id"])
+        shelf = f"[{PEACH}]{_e(ex['shelf'])}[/]\n" if ex.get("shelf") else ""
         sig = "  ".join(f"{k}={v:.2f}" for k, v in ex.get("signals", {}).items() if v)
         d = self.app.core.library.details(i["anime_id"])
         self.query_one("#rc-detail", Static).update(
-            f"[b {PINK}]{_e(i['title'])}[/] ({i['year'] or '?'}, {i['format']}, {i.get('episodes') or '?'} eps)\n"
+            f"{shelf}[b {PINK}]{_e(i['title'])}[/] ({i['year'] or '?'}, {i['format']}, {i.get('episodes') or '?'} eps)\n"
             f"match score {i['score']:.2f} · metadata confidence {ex.get('metadata_confidence')}"
             f" · popularity: {_pop_label(ex.get('popularity_percentile'))}\n\n[b]Why[/b]\n" +
             "\n".join(f"  • {_e(r)}" for r in ex.get("reasons", [])) +
@@ -1720,6 +1736,46 @@ class DiscoverPane(ListPane):
         if keys:
             title = self.items.get(keys[0], {}).get("title", "") if len(keys) == 1 else f"{len(keys)} titles"
             self.app.notify(f"{title}: {DECISION_TEXT.get(status, status)}", timeout=3)
+        if len(keys) == 1:
+            self.table.action_cursor_down()
+
+    def action_start_rating(self) -> None:
+        """`r` then a digit: marks the title seen and rates it (1-9, 0 = 10); esc cancels."""
+        n = len(self.targets())
+        if not n or not self.run_id:
+            return
+        self._rating_pending = True
+        banner = self.query_one("#rc-rate-banner", Static)
+        banner.update(Text.assemble((" ★ SEEN IT, RATING ", "bold reverse #f4a7c3"),
+                                    f"  {n} anime — press 1-9 (0 = 10) · esc cancels   ",
+                                    *[rating_meter(i, number=False) + Text(f" {i}  ") for i in (3, 6, 8, 10)]))
+        banner.display = True
+
+    def on_key(self, event) -> None:
+        if not self._rating_pending:
+            return
+        self._rating_pending = False
+        self.query_one("#rc-rate-banner").display = False
+        event.prevent_default()
+        event.stop()
+        if event.character and event.character.isdigit():
+            d = int(event.character)
+            self.action_rate(10 if d == 0 else d)
+        else:
+            self.app.notify("rating cancelled")
+
+    def action_rate(self, v: int) -> None:
+        from ..recommend.engine import decide
+        core = self.app.core
+        keys = self.targets()
+        for k in keys:
+            decide(core.db, self.run_id, int(k), "watched")
+        core.library.set_rating([int(k) for k in keys], float(v))
+        self.after_bulk()
+        self.reload()
+        if keys:
+            title = self.items.get(keys[0], {}).get("title", "") if len(keys) == 1 else f"{len(keys)} titles"
+            self.app.notify(Text.assemble(rating_meter(v), "  ", title).markup, title="Seen and rated", timeout=3)
         if len(keys) == 1:
             self.table.action_cursor_down()
 

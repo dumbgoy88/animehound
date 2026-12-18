@@ -159,6 +159,8 @@ Terminal Library and Discover can show catalog cover art via `textual-image`. Th
 ## Discover anime
 
 ```sh
+animehound recommend --mode shelves --count 60
+animehound recommend --mode time_machine --year-min 1994 --year-max 1994
 animehound recommend --mode more_like --like 42 --count 25 --seed 7
 animehound recommend --mode retro --decade 1990 --format TV OVA --min-score 7
 animehound recommend --weight community=1.5 --include-tag mystery --exclude-tag gore --save-preset mystery
@@ -169,6 +171,10 @@ animehound ask "obscure psychological OVAs from the 1990s"
 
 | Modes | Use |
 | --- | --- |
+| `shelves` | Rows of picks instead of one list: "Because you liked …", "More from <studio>", themes you like, movie night, short binges, OVAs, acclaimed, under the radar, old-school, recent, long runs. Each run reshuffles which rows appear. The TUI's default mode. |
+| `seen_sweep` | The most watched anime you haven't marked yet, grouped by decade, one per franchise (its first well-known entry). Mark what you've already seen (`v`, or `r` then a digit to rate it too) so those titles stop coming back and your taste profile gets sharper. |
+| `time_machine` | The best unwatched anime of one year, ranked for you and grouped by season. Type a year in the box (TUI/GUI) or pass `--year-min`/`--year-max`. With no year, it picks a year you've barely explored. |
+| `taste_gaps` | Themes, studios, decades and formats that are much rarer in what you've seen or own than in what fans of your favourites like, each as an "Under-explored" row. |
 | `general` | Rank against your overall taste. |
 | `more_like`, `combined` | Start from selected anime or blend several seeds. |
 | `hidden_gems`, `deep_cuts`, `obscure_ova` | Favor lesser-known titles, with community signals in deep cuts and a default OVA/ONA/special/movie filter in obscure OVA. |
@@ -186,7 +192,7 @@ Open a result for its matching tags or related titles, source IDs, metadata conf
 Runs and review decisions persist. The TUI opens the latest session. The GUI can select earlier sessions, filter to unreviewed titles, and name runs. The CLI accepts `recommend --name` and can export a specific run. Use the review undo shortcut for the latest decision in that run.
 
 > **TUI Discover (rapid review)** `enter`/`R` run · `y` accept · `n` reject · `w` watchlist · `s` skip · `h` hide franchise
-> `m` more like this · `l` less like this · `x` not anime · `v` already watched · `o` open MyAnimeList page · `u` undo
+> `m` more like this · `l` less like this · `x` not anime · `v` already watched · `r` + digit seen it and rate (1-9, 0 = 10) · `o` open MyAnimeList page · `D` download · `u` undo
 
 > **GUI Recommendations** Rapid review: Y accept · N reject · W watchlist · S skip · H hide franchise · M more like this · L less like this · X not anime · V already watched · O open page · ctrl+Z undo. Scores are heuristic, not probabilities.
 

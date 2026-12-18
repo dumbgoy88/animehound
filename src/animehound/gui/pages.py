@@ -992,8 +992,12 @@ class RecommendPage(Page):
                                                 " · O open page · D download · ctrl+Z undo. Scores are heuristic, not probabilities."))
         f = QHBoxLayout()
         self.mode = QComboBox()
-        self.mode.addItems(["general", "hidden_gems", "retro", "obscure_ova", "deep_cuts", "staff", "mood",
-                            "experimental", "roulette", "contrasting", "rediscover", "complete", "more_like", "combined"])
+        self.mode.addItems(["shelves", "seen_sweep", "time_machine", "taste_gaps", "general", "hidden_gems", "retro",
+                            "obscure_ova", "deep_cuts", "staff", "mood", "experimental", "roulette", "contrasting",
+                            "rediscover", "complete", "more_like", "combined"])
+        self.mode.setToolTip("shelves: rows of picks by theme · seen_sweep: mark famous titles you've seen · "
+                             "time_machine: best of a year (type one, or get a random one) · "
+                             "taste_gaps: themes, studios and decades you've under-explored")
         f.addWidget(QLabel("Mode"))
         f.addWidget(self.mode)
         self.count = QComboBox()
@@ -1008,7 +1012,7 @@ class RecommendPage(Page):
         f.addWidget(QLabel("Obscurity"))
         f.addWidget(self.obs)
         self.extra = QLineEdit()
-        self.extra.setPlaceholderText("mood tags, decades (1990), seed anime ids…")
+        self.extra.setPlaceholderText("mood tags, decades (1990), seed anime ids, a year for time_machine…")
         self.extra.returnPressed.connect(self.run)
         f.addWidget(self.extra, 1)
         self.div = QSpinBox()
@@ -1042,7 +1046,7 @@ class RecommendPage(Page):
         lay.addWidget(self.note)
         split = QSplitter()
         self.model = DictTableModel([
-            ("rank", "#"), ("title", "Title"), ("year", "Year"), ("format", "Fmt"), ("episodes", "Eps"),
+            ("rank", "#"), ("shelf", "Shelf"), ("title", "Title"), ("year", "Year"), ("format", "Fmt"), ("episodes", "Eps"),
             ("score", "Match", lambda v, r: f"{v:.2f}"), ("status", "Decision"),
             ("why", "Top reason")])
         self.model.icon_fn = lambda r: self._icon(r)
@@ -1095,9 +1099,11 @@ class RecommendPage(Page):
 
     def params(self, seeds=None):
         from ..recommend.engine import RecParams
-        moods, decades, ids = [], [], list(seeds or [])
+        moods, decades, ids, year = [], [], list(seeds or []), None
         for part in [x.strip() for x in self.extra.text().replace("|", ",").split(",") if x.strip()]:
-            if part.isdigit() and len(part) == 4 and part.endswith("0"):
+            if self.mode.currentText() == "time_machine" and part.isdigit() and len(part) == 4:
+                year = int(part)
+            elif part.isdigit() and len(part) == 4 and part.endswith("0"):
                 decades.append(int(part))
             elif part.isdigit():
                 ids.append(int(part))
@@ -1109,7 +1115,7 @@ class RecommendPage(Page):
             count = 50
         return RecParams(mode=self.mode.currentText(), count=count, obscurity=self.obs.currentText(),
                          mood_tags=moods, decades=decades, seed_anime=ids, diversity=self.div.value() / 100,
-                         seed=self.seed.value() or None)
+                         seed=self.seed.value() or None, year_min=year, year_max=year)
 
     def run_fresh(self):
         self.run(avoid_runs=1)
@@ -1135,10 +1141,13 @@ class RecommendPage(Page):
         items = run_items(self.core.db, self.run_id, "pending" if self.only_pending.isChecked() else None)
         for i in items:
             i["why"] = (i["explanation"].get("reasons") or [""])[0]
+            i["shelf"] = i["explanation"].get("shelf") or ""
         cur = self.table.current_row()
         self.model.set_rows(items)
-        self.table.setColumnWidth(1, 320)
-        self.table.setColumnWidth(7, 420)
+        self.table.setColumnHidden(1, not any(i["shelf"] for i in items))
+        self.table.setColumnWidth(1, 220)
+        self.table.setColumnWidth(2, 320)
+        self.table.setColumnWidth(8, 420)
         if cur:
             for k, i in enumerate(items):
                 if i["anime_id"] == cur["anime_id"]:

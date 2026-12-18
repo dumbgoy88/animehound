@@ -166,3 +166,62 @@ def test_fresh_run_never_repeats_last_run(db, rated):
     assert first.items and fresh.items
     assert not {i["anime_id"] for i in first.items} & {i["anime_id"] for i in fresh.items}
     assert any("last 1 run" in k for k in fresh.excluded)
+
+
+def _shelves(res):
+    out: dict[str, list[str]] = {}
+    for i in res.items:
+        out.setdefault(i["explanation"]["shelf"], []).append(i["title"])
+    return out
+
+
+def test_shelves_are_rows_of_unseen_picks(db, rated):
+    res = Recommender(db).run(RecParams(mode="shelves", count=30, seed=3))
+    shelves = _shelves(res)
+    assert len(shelves) >= 2 and all(len(v) >= 3 for v in shelves.values())
+    ids = [i["anime_id"] for i in res.items]
+    assert len(ids) == len(set(ids))
+    assert "NHK ni Youkoso!" not in titles(res)
+    assert [i["rank"] for i in res.items] == list(range(1, len(ids) + 1))
+    # shelves survive a reload of the run (what the TUI/GUI show)
+    saved = run_items(db, res.run_id)
+    assert [i["explanation"]["shelf"] for i in saved] == [i["explanation"]["shelf"] for i in res.items]
+    # another seed reshuffles
+    other = Recommender(db).run(RecParams(mode="shelves", count=30, seed=4), save=False)
+    assert list(_shelves(other)) != list(shelves) or titles(other) != titles(res)
+
+
+def test_time_machine_one_year_by_season(db, rated):
+    rec = Recommender(db)
+    years = [r[0] for r in db.query("SELECT year FROM anime WHERE year IS NOT NULL GROUP BY year ORDER BY count(*) DESC")]
+    y = years[0]
+    res = rec.run(RecParams(mode="time_machine", year_min=y, year_max=y, count=20, seed=1), save=False)
+    assert res.items and all(i["year"] == y for i in res.items)
+    assert all(str(y) in s for s in _shelves(res))
+    assert f"Time machine: {y}." in res.note
+    rnd = rec.run(RecParams(mode="time_machine", count=10, seed=1), save=False)
+    assert "picked at random" in rnd.note
+    picked = int(rnd.note.split(":")[1].split()[0])
+    assert all(i["year"] == picked for i in rnd.items)
+
+
+def test_taste_gaps_name_what_is_under_explored(db, rated):
+    res = Recommender(db).run(RecParams(mode="taste_gaps", count=30, seed=2), save=False)
+    assert res.items or res.note
+    assert all(s.startswith("Under-explored") for s in _shelves(res))
+    assert "NHK ni Youkoso!" not in titles(res)
+
+
+def test_seen_sweep_offers_popular_unmarked_titles_once(db, rated):
+    rec = Recommender(db)
+    res = rec.run(RecParams(mode="seen_sweep", count=15, seed=1))
+    assert res.items and all(s.endswith("hits") or s.startswith("Hits") for s in _shelves(res))
+    assert not {"NHK ni Youkoso!", "Odd Taxi"} & set(titles(res))
+    frs = [db.scalar("SELECT franchise_id FROM anime WHERE id=?", (i["anime_id"],)) for i in res.items]
+    frs = [f for f in frs if f]
+    assert len(frs) == len(set(frs))
+    first = res.items[0]["anime_id"]
+    decide(db, res.run_id, first, "watched")
+    assert db.scalar("SELECT status FROM user_anime WHERE anime_id=?", (first,)) == "completed"
+    again = rec.run(RecParams(mode="seen_sweep", count=15, seed=1), save=False)
+    assert first not in [i["anime_id"] for i in again.items]

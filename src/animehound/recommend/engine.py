@@ -26,7 +26,8 @@ from .profile import (TasteModel, build_model, cluster_tastes, profile_vector, s
                       tags_vector)
 
 Mode = Literal["general", "more_like", "combined", "hidden_gems", "retro", "obscure_ova", "deep_cuts",
-               "staff", "mood", "experimental", "roulette", "contrasting", "rediscover", "complete"]
+               "staff", "mood", "experimental", "roulette", "contrasting", "rediscover", "complete",
+               "shelves", "time_machine", "taste_gaps", "seen_sweep"]
 
 OBSCURITY_LEVELS = {"any": None, "mainstream": 0.08, "less_mainstream": 0.3, "hidden_gems": 0.6,
                     "obscure": 0.78, "deep_cuts": 0.88, "extremely_obscure": 0.96}
@@ -86,6 +87,7 @@ class RecParams(BaseModel):
     novelty: float = 0.5                                      # 0 familiar .. 1 novel
     genre_strictness: float = 0.0                             # require share of top genres
     weights: dict[str, float] = Field(default_factory=dict)   # user overrides
+    require_evidence: bool = True                             # drop titles with no link to your taste
     name: str | None = None
 
 
@@ -173,6 +175,9 @@ class Recommender:
         seed = p.seed if p.seed is not None else int(time.time()) % 100000
         rng = np.random.default_rng(seed)
         model = model or build_model(self.db, F)
+        from .discover import SPECIAL_MODES, run_special
+        if p.mode in SPECIAL_MODES:
+            return run_special(self, p, model, seed, save)
         st = self._state_sets()
         excluded: dict[str, int] = {}
 
@@ -295,7 +300,7 @@ class Recommender:
             share = signals["genre_share"]
             drop("genre strictness", share < p.genre_strictness * 0.8)
         # need *some* evidence of relevance (except special modes)
-        if p.mode not in ("roulette", "rediscover", "complete", "experimental"):
+        if p.require_evidence and p.mode not in ("roulette", "rediscover", "complete", "experimental"):
             evidence = (signals["tag_affinity"] + signals["similar_liked"] + signals["community"]
                         + signals["staff"] + signals["cluster"])
             if model.n_positive or p.seed_anime or p.profiles or p.mood_tags:
@@ -325,9 +330,10 @@ class Recommender:
             if model.n_positive < 3 and p.mode in ("general", "hidden_gems", "retro", "deep_cuts"):
                 note += " Rate or favourite a few more anime to widen the taste profile."
         run_id = self._save(p, seed, items, note) if save else 0
-        logging.getLogger("animehound.recommend").info(
-            "recommendation run #%s mode=%s: %d/%d items (seed %s)%s", run_id, p.mode, len(items), p.count, seed,
-            f"; {note}" if note else "")
+        if save:
+            logging.getLogger("animehound.recommend").info(
+                "recommendation run #%s mode=%s: %d/%d items (seed %s)%s", run_id, p.mode, len(items), p.count, seed,
+                f"; {note}" if note else "")
         return RecResult(run_id, items, note, excluded)
 
     # -------------------------------------------------------------- signals

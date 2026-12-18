@@ -423,16 +423,21 @@ def _print_recs(app: App, a, p) -> int:
     if a.json:
         print(json.dumps({"run_id": res.run_id, "note": res.note, "items": res.items}, ensure_ascii=False, indent=1))
         return 0
+    from rich.markup import escape
+    shelf = None
     for it in res.items:
         ex = it["explanation"]
-        con.print(f"[bold]{it['rank']:>4}. {it['title']}[/bold] ({it['year'] or '?'}, {it['format']}) "
+        if ex.get("shelf") and ex["shelf"] != shelf:
+            shelf = ex["shelf"]
+            con.print(f"\n[bold magenta]{escape(shelf)}[/bold magenta]")
+        con.print(f"[bold]{it['rank']:>4}. {escape(it['title'])}[/bold] ({it['year'] or '?'}, {it['format']}) "
                   f"[dim]match {it['score']:.2f} · id {it['anime_id']}[/dim]")
         for r in ex["reasons"][:3]:
-            con.print(f"        • {r}")
+            con.print(f"        • {escape(r)}")
         if a.verbose and ex["mismatches"]:
-            con.print(f"        [yellow]⚠ {'; '.join(ex['mismatches'])}[/yellow]")
+            con.print(f"        [yellow]⚠ {escape('; '.join(ex['mismatches']))}[/yellow]")
     if res.note:
-        con.print(f"[yellow]{res.note}[/yellow]")
+        con.print(f"[yellow]{escape(res.note)}[/yellow]")
     con.print(f"[dim]run #{res.run_id}. Scores are heuristic match scores, not probabilities. "
               f"Review quickly in the TUI: animehound-tui[/dim]")
     return 0
@@ -917,7 +922,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("recommend", help="generate recommendations")
     s.add_argument("--mode", default="general", choices=["general", "more_like", "combined", "hidden_gems", "retro",
                                                          "obscure_ova", "deep_cuts", "staff", "mood", "experimental",
-                                                         "roulette", "contrasting", "rediscover", "complete"])
+                                                         "roulette", "contrasting", "rediscover", "complete",
+                                                         "shelves", "time_machine", "taste_gaps", "seen_sweep"])
     s.add_argument("-n", "--count", type=int, default=25)
     s.add_argument("--seed", type=int)
     s.add_argument("--like", type=int, nargs="*", help="anime ids for more_like/combined")
