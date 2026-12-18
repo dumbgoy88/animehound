@@ -172,7 +172,7 @@ animehound ask "obscure psychological OVAs from the 1990s"
 | Modes | Use |
 | --- | --- |
 | `shelves` | Rows of picks instead of one list: "Because you liked …", "More from <studio>", themes you like, movie night, short binges, OVAs, acclaimed, under the radar, old-school, recent, long runs. Each run reshuffles which rows appear. The TUI's default mode. |
-| `seen_sweep` | The most watched anime you haven't marked yet, grouped by decade, one per franchise (its first well-known entry). Mark what you've already seen (`v`, or `r` then a digit to rate it too) so those titles stop coming back and your taste profile gets sharper. |
+| `seen_sweep` | The most watched anime you haven't marked yet, grouped by decade, one per franchise (its first well-known entry; titles the catalog flags as adult are included). Mark what you've already seen (`v`, or `r` then a digit to rate it too) so those titles stop coming back and your taste profile gets sharper. |
 | `time_machine` | The best unwatched anime of one year, ranked for you and grouped by season. Type a year in the box (TUI/GUI) or pass `--year-min`/`--year-max`. With no year, it picks a year you've barely explored. |
 | `taste_gaps` | Themes, studios, decades and formats that are much rarer in what you've seen or own than in what fans of your favourites like, each as an "Under-explored" row. |
 | `general` | Rank against your overall taste. |

@@ -225,3 +225,13 @@ def test_seen_sweep_offers_popular_unmarked_titles_once(db, rated):
     assert db.scalar("SELECT status FROM user_anime WHERE anime_id=?", (first,)) == "completed"
     again = rec.run(RecParams(mode="seen_sweep", count=15, seed=1), save=False)
     assert first not in [i["anime_id"] for i in again.items]
+
+
+def test_adult_titles_are_not_filtered_unless_asked(db, rated):
+    first = Recommender(db).run(RecParams(mode="seen_sweep", count=5, seed=1), save=False).items[0]["anime_id"]
+    db.execute("UPDATE anime SET is_adult=1, updated_at=updated_at+1 WHERE id=?", (first,))
+    rec = Recommender(db)
+    assert rec.F.adult[rec.F.index[first]]
+    assert first in [i["anime_id"] for i in rec.run(RecParams(mode="seen_sweep", count=5, seed=1), save=False).items]
+    assert first not in [i["anime_id"] for i in rec.run(RecParams(mode="seen_sweep", count=5, seed=1,
+                                                                  include_adult=False), save=False).items]

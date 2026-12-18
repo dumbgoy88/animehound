@@ -274,7 +274,7 @@ def _time_machine(rec: Recommender, p: RecParams, model: TasteModel, rng) -> tup
     picked = year is None
     if picked:
         years = np.nan_to_num(F.year, nan=0).astype(int)
-        good = (np.nan_to_num(F.score, nan=0) >= 7.0) & ~F.adult
+        good = (np.nan_to_num(F.score, nan=0) >= 7.0) & (p.include_adult | ~F.adult)
         cand = list(range(1975, int(years.max())))
         w = np.array([float(np.sum(good & (years == y))) / (1 + 3 * seen_years.get(y, 0)) for y in cand])
         if w.sum() <= 0:
@@ -387,7 +387,7 @@ def _seen_sweep(rec: Recommender, p: RecParams, model: TasteModel, rng) -> tuple
     F = rec.F
     st = rec._state_sets()
     skip = st["watched"] | st["rated"] | st["decided"] | st["owned"] | st["not_interested"]
-    ok = rec._origin_ok() & ~F.adult & np.isin(F.fmt, [FORMATS.index("TV"), FORMATS.index("MOVIE"),
+    ok = rec._origin_ok() & (p.include_adult | ~F.adult) & np.isin(F.fmt, [FORMATS.index("TV"), FORMATS.index("MOVIE"),
                                                       FORMATS.index("ONA")])
     if F.duplicate is not None:
         ok &= ~F.duplicate

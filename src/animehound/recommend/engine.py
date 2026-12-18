@@ -79,7 +79,7 @@ class RecParams(BaseModel):
     exclude_anime: list[int] = Field(default_factory=list)
     exclude_franchises: list[int] = Field(default_factory=list)
     avoid_runs: int = 0                                       # never repeat titles shown in the last N runs
-    include_adult: bool = False
+    include_adult: bool = True                                # catalog "adult" flag (hentai tags) is not filtered
     include_owned_unwatched: bool = False
     include_franchise_installments: bool = False
     franchise_dedupe: bool = True
