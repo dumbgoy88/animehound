@@ -1,4 +1,4 @@
-"""One search over nyaa and XDCC at once (or either alone).
+"""One search over nyaa/sukebei torrents and XDCC at once (or either alone).
 
 Each source runs in its own thread and reports as soon as it answers, so a slow
 XDCC index never holds back the nyaa results. Results are flattened into
@@ -90,7 +90,7 @@ def run_one(downloads: Downloads, source: str, query: str) -> tuple[list, dict[s
     """Search one source; errors come back in the dict, never raised."""
     try:
         if source == "nyaa":
-            return downloads.nyaa_search(query), {}
+            return downloads.nyaa_search_all(query)
         packs, errors = downloads.xdcc_search(query)
         packs.sort(key=lambda p: p.name.lower())
         return packs, errors

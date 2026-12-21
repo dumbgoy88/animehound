@@ -82,9 +82,45 @@ class Downloads:
         return [dict(r) for r in self.db.query("SELECT * FROM downloads ORDER BY id DESC LIMIT ?", (limit,))]
 
     # -- nyaa ------------------------------------------------------------------
+    def torrent_sites(self) -> list[tuple[str, str]]:
+        """(site, category) pairs the torrent search queries."""
+        sites = [("nyaa", self.cfg.nyaa_category)]
+        if self.cfg.sukebei:
+            sites.append(("sukebei", self.cfg.sukebei_category))
+        return sites
+
+    def nyaa_search_all(self, query: str) -> tuple[list[nyaa.NyaaResult], dict[str, str]]:
+        """Search nyaa (and sukebei when enabled) in parallel. Returns the merged
+        results, best-seeded first and de-duplicated by info hash, plus a
+        {site: error} dict for any site that failed; never raises."""
+        from concurrent.futures import ThreadPoolExecutor
+        sites = self.torrent_sites()
+        res: list[nyaa.NyaaResult] = []
+        errors: dict[str, str] = {}
+        with ThreadPoolExecutor(max_workers=len(sites)) as ex:
+            futs = {site: ex.submit(nyaa.search, query, category=cat, filter_=self.cfg.nyaa_filter, site=site)
+                    for site, cat in sites}
+            for site, f in futs.items():
+                try:
+                    res.extend(f.result())
+                except Exception as e:  # noqa: BLE001 - reported per site
+                    errors[site] = f"{type(e).__name__}: {e}"
+        seen: set[str] = set()
+        out = []
+        for r in sorted(res, key=lambda r: (-r.seeders, -(r.published or 0))):
+            if r.info_hash not in seen:
+                seen.add(r.info_hash)
+                out.append(r)
+        return out, errors
+
     def nyaa_search(self, query: str) -> list[nyaa.NyaaResult]:
-        res = nyaa.search(query, category=self.cfg.nyaa_category, filter_=self.cfg.nyaa_filter)
-        return sorted(res, key=lambda r: (-r.seeders, -(r.published or 0)))
+        """Merged torrent search; raises only when every site failed."""
+        res, errors = self.nyaa_search_all(query)
+        if errors and len(errors) == len(self.torrent_sites()):
+            raise RuntimeError("; ".join(f"{k}: {v}" for k, v in errors.items()))
+        for site, e in errors.items():
+            log.warning("%s search failed: %s", site, e)
+        return res
 
     def _client(self):
         """(client, config, local save path, client-side save path); raises when unreachable."""

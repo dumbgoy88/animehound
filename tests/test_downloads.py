@@ -314,3 +314,54 @@ def test_torrents_picked_while_client_is_closed_wait_and_go_out_later(tmp_path, 
     # with the client up, a send is immediate
     e = nyaa.NyaaResult("Show E", "", "", "e" * 40, 1, "1 B", 1, 0, 0, True, False, None, "1_2")
     assert d.send_to_client(e).status == "sent" and len(added) == 3
+
+
+SUKEBEI_RSS = """<rss xmlns:atom="http://www.w3.org/2005/Atom" xmlns:nyaa="https://sukebei.nyaa.si/xmlns/nyaa" version="2.0">
+<channel><item><title>[Group] Show - 01</title>
+<link>https://sukebei.nyaa.si/download/9.torrent</link><guid isPermaLink="true">https://sukebei.nyaa.si/view/9</guid>
+<pubDate>Sat, 04 Jul 2026 10:48:18 -0000</pubDate><nyaa:seeders>50</nyaa:seeders><nyaa:leechers>1</nyaa:leechers>
+<nyaa:downloads>2310</nyaa:downloads><nyaa:infoHash>004343cad51e1b1734aba5ccbda7d6de4976c35f</nyaa:infoHash>
+<nyaa:category>Art - Anime</nyaa:category><nyaa:size>209.3 MiB</nyaa:size>
+<nyaa:trusted>No</nyaa:trusted><nyaa:remake>No</nyaa:remake></item></channel></rss>"""
+
+
+def test_sukebei_parse_uses_its_own_namespace():
+    (r,) = nyaa.parse_rss(SUKEBEI_RSS, "sukebei")
+    assert r.site == "sukebei" and r.seeders == 50 and r.size_text == "209.3 MiB"
+    assert r.info_hash == "004343cad51e1b1734aba5ccbda7d6de4976c35f"
+
+
+def test_torrent_search_merges_sites(monkeypatch):
+    from types import SimpleNamespace
+
+    from animehound.config import DownloadSettings
+    from animehound.downloads import Downloads
+
+    calls = []
+
+    def fake(query, *, category, filter_, site):
+        calls.append((site, category))
+        if site == "sukebei":
+            return nyaa.parse_rss(SUKEBEI_RSS, "sukebei")
+        return nyaa.parse_rss(RSS)
+
+    monkeypatch.setattr(nyaa, "search", fake)
+    d = Downloads(SimpleNamespace(settings=SimpleNamespace(downloads=DownloadSettings())))
+    res, errs = d.nyaa_search_all("x")
+    assert sorted(calls) == [("nyaa", "1_2"), ("sukebei", "1_1")] and not errs
+    assert [r.site for r in res] == ["sukebei", "nyaa"]          # best-seeded first
+
+    def half(query, *, category, filter_, site):
+        if site == "sukebei":
+            raise OSError("down")
+        return nyaa.parse_rss(RSS)
+    monkeypatch.setattr(nyaa, "search", half)
+    res, errs = d.nyaa_search_all("x")
+    assert [r.site for r in res] == ["nyaa"] and "sukebei" in errs
+    assert len(d.nyaa_search("x")) == 1                         # partial failure doesn't raise
+
+    d.app.settings.downloads.sukebei = False
+    calls.clear()
+    monkeypatch.setattr(nyaa, "search", fake)
+    d.nyaa_search_all("x")
+    assert calls == [("nyaa", "1_2")]

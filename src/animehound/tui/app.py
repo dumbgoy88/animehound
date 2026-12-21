@@ -414,7 +414,8 @@ class SearchView(Vertical):
         lines = [f"{'[b ' + PINK + ']' + _e(self.title_) + '[/]   ' if self.title_ else ''}"
                  f"searching: [b]{mode}[/b] [dim](ctrl+t switches)[/dim]"]
         if self.mode != "xdcc":
-            lines.append(f"[dim]nyaa → your torrent client ({_e(client)}), category '{_e(dl.category or '-')}'[/dim]")
+            sites = " + sukebei" if dl.sukebei else ""
+            lines.append(f"[dim]nyaa{sites} → your torrent client ({_e(client)}), category '{_e(dl.category or '-')}'[/dim]")
         if self.mode != "nyaa":
             lines.append(f"[dim]XDCC → downloaded over IRC into {_e(Downloads(self.core).xdcc_dir() or '(no folder set)')}[/dim]")
         lines.append("[dim]Enter searches · Enter on a result gets it (asks first) · ctrl+f back to the search box[/dim]")
@@ -506,7 +507,8 @@ class SearchView(Vertical):
             date = time.strftime("%Y-%m-%d", time.localtime(h.published)) if h.published else ""
             style = "#666666" if h.have else (MINT if h.good else ("#888888" if h.weak else ""))
             tag = "have" if h.have else ("trusted" if h.good else ("remake" if getattr(h.item, "remake", False) else ""))
-            t.add_row(Text("nyaa" if h.source == "nyaa" else "XDCC", style=PINK if h.source == "nyaa" else LAV),
+            label = getattr(h.item, "site", "nyaa") if h.source == "nyaa" else "XDCC"
+            t.add_row(Text(label, style=PINK if h.source == "nyaa" else LAV),
                       Text(h.title[:110], style=style), h.size_text, h.info, date, tag, key=str(i))
         if t.row_count:
             t.move_cursor(row=min(cur, t.row_count - 1))

@@ -33,14 +33,14 @@ async def _wait(pilot, cond, n=60):
 def _fake(monkeypatch, calls, release: threading.Event | None = None):
     def nyaa_search(_d, q):
         calls.append(("nyaa", q))
-        return [_nyaa("Sample Show - 01 [1080p]"), _nyaa("Sample Show - 02 [1080p]", h="b")]
+        return [_nyaa("Sample Show - 01 [1080p]"), _nyaa("Sample Show - 02 [1080p]", h="b")], {}
 
     def xdcc_search(_d, q):
         calls.append(("xdcc", q))
         if release is not None:
             release.wait(5)          # a slow XDCC index must not hold back nyaa
         return [_pack("Sample Show - 03.mkv", 3), _pack("Sample Show - 01.mkv", 1)], {}
-    monkeypatch.setattr(Downloads, "nyaa_search", nyaa_search)
+    monkeypatch.setattr(Downloads, "nyaa_search_all", nyaa_search)
     monkeypatch.setattr(Downloads, "xdcc_search", xdcc_search)
 
 

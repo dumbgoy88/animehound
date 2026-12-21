@@ -668,9 +668,9 @@ def cmd_nyaa(app: App, a) -> int:
         res = d.send_to_client(r)
         con.print(res.describe(r.title).replace(" (ctrl+d)", " (animehound downloads)"))
         return 0 if res.status != "failed" else 1
-    t = Table("#", "title", "size", "S", "L", "date")
+    t = Table("#", "site", "title", "size", "S", "L", "date")
     for i, r in enumerate(res[: a.limit], 1):
-        t.add_row(str(i), r.title, r.size_text, str(r.seeders), str(r.leechers),
+        t.add_row(str(i), r.site, r.title, r.size_text, str(r.seeders), str(r.leechers),
                   time.strftime("%Y-%m-%d", time.localtime(r.published)) if r.published else "",
                   style="green" if r.trusted else None)
     con.print(t)
@@ -1031,7 +1031,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--to-end", action="store_true", help="with --episode: queue the rest as a playlist")
     s.set_defaults(fn=cmd_play)
 
-    s = sub.add_parser("nyaa", help="search nyaa.si; --send N hands a result to your torrent client")
+    s = sub.add_parser("nyaa", help="search nyaa.si (and sukebei.nyaa.si); --send N hands a result to your torrent client")
     s.add_argument("query", nargs="+")
     s.add_argument("--send", type=int)
     s.add_argument("--limit", type=int, default=30)

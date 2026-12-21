@@ -49,7 +49,7 @@ def test_get_dialog_search_and_send(gui_core, monkeypatch):
 
     def nyaa_search(_downloads, query):
         queries.append(query)
-        return [result]
+        return [result], {}
 
     def send_to_client(_downloads, release, aid):
         sent.append((release, aid))
@@ -59,7 +59,7 @@ def test_get_dialog_search_and_send(gui_core, monkeypatch):
         confirmations.append(text)
         return True
 
-    monkeypatch.setattr(Downloads, "nyaa_search", nyaa_search)
+    monkeypatch.setattr(Downloads, "nyaa_search_all", nyaa_search)
     monkeypatch.setattr(Downloads, "send_to_client", send_to_client)
     monkeypatch.setattr(downloads, "confirm", confirm)
     monkeypatch.setattr(QMessageBox, "information", lambda _parent, title, text: messages.append((title, text)))

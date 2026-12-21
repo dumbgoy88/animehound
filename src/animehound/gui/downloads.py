@@ -15,7 +15,7 @@ from .common import MINT, PEACH, DictTableModel, TableView, add_shortcut, button
 
 _RESULT_COLUMNS = {
     "nyaa": [
-        ("title", "Title"), ("size", "Size", lambda _v, r: r["result"].size_text),
+        ("title", "Title"), ("site", "Site"), ("size", "Size", lambda _v, r: r["result"].size_text),
         ("seeders", "Seeders"), ("leechers", "Leechers"), ("downloads", "Completed"),
         ("published", "Date", lambda v, _r: datetime.fromtimestamp(v).strftime("%Y-%m-%d") if v else ""),
         ("flag", "Trusted / remake"),
@@ -69,7 +69,7 @@ class GetDialog(QDialog):
         layout.addWidget(self.destination)
 
         search_bar = QHBoxLayout()
-        self.nyaa_radio = QRadioButton("nyaa.si")
+        self.nyaa_radio = QRadioButton("nyaa + sukebei" if core.settings.downloads.sukebei else "nyaa.si")
         self.xdcc_radio = QRadioButton("XDCC")
         self.nyaa_radio.setChecked(True)
         self.xdcc_radio.toggled.connect(self._switch_source)
@@ -166,7 +166,7 @@ class GetDialog(QDialog):
         def find(_core, _progress):
             try:
                 if source == "nyaa":
-                    return downloads.nyaa_search(query), {}
+                    return downloads.nyaa_search_all(query)
                 results, errors = downloads.xdcc_search(query)
                 return sorted(results, key=lambda p: p.name.lower()), errors
             except Exception as exc:  # display search errors alongside engine errors

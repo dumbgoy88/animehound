@@ -1,5 +1,5 @@
-"""nyaa.si search via its public RSS feed (the site's official machine-readable
-search). Only the search text is sent. Nothing is downloaded here: a chosen
+"""nyaa.si (and its sister site sukebei.nyaa.si) search via the public RSS feed
+(the sites' official machine-readable search). Only the search text is sent. Nothing is downloaded here: a chosen
 result is handed to the user's torrent client, which fetches it itself."""
 
 from __future__ import annotations
@@ -14,12 +14,13 @@ from urllib.parse import quote, urlencode
 import httpx
 
 NYAA = "https://nyaa.si"
-NS = {"nyaa": "https://nyaa.si/xmlns/nyaa"}
+SUKEBEI = "https://sukebei.nyaa.si"
+SITES = {"nyaa": NYAA, "sukebei": SUKEBEI}
 TRACKERS = ["http://nyaa.tracker.wf:7777/announce", "udp://open.stealth.si:80/announce",
             "udp://tracker.opentrackr.org:1337/announce", "udp://exodus.desync.com:6969/announce",
             "udp://tracker.torrent.eu.org:451/announce"]
 _UNITS = {"B": 1, "KiB": 1024, "MiB": 1024 ** 2, "GiB": 1024 ** 3, "TiB": 1024 ** 4}
-_last_request = 0.0
+_last_request: dict[str, float] = {}
 
 
 @dataclass
@@ -37,6 +38,7 @@ class NyaaResult:
     remake: bool
     published: float | None
     category: str
+    site: str = "nyaa"          # "nyaa" | "sukebei"
 
     @property
     def magnet(self) -> str:
@@ -49,14 +51,18 @@ def _size(text: str) -> int:
     return int(float(m.group(1)) * _UNITS.get(m.group(2), 1)) if m else 0
 
 
-def parse_rss(xml_text: str) -> list[NyaaResult]:
+def parse_rss(xml_text: str, site: str = "nyaa") -> list[NyaaResult]:
     if "<!DOCTYPE" in xml_text[:2000] or "<!ENTITY" in xml_text:
         raise ValueError("refusing XML with DOCTYPE/entities")
     root = ET.fromstring(xml_text)
     out = []
     for it in root.iter("item"):
+        # nyaa and sukebei declare different namespace URIs for the same
+        # fields, so match the extension elements by local name.
+        ext = {el.tag.rsplit("}", 1)[1]: el for el in it if el.tag.startswith("{")}
+
         def g(tag, ns=False):
-            el = it.find(f"nyaa:{tag}", NS) if ns else it.find(tag)
+            el = ext.get(tag) if ns else it.find(tag)
             return (el.text or "").strip() if el is not None and el.text else ""
         ih = g("infoHash", True).lower()
         if not re.fullmatch(r"[0-9a-f]{40}", ih):
@@ -70,24 +76,24 @@ def parse_rss(xml_text: str) -> list[NyaaResult]:
             title=g("title"), torrent_url=g("link"), view_url=g("guid"), info_hash=ih, size=_size(size_text),
             size_text=size_text, seeders=int(g("seeders", True) or 0), leechers=int(g("leechers", True) or 0),
             downloads=int(g("downloads", True) or 0), trusted=g("trusted", True) == "Yes",
-            remake=g("remake", True) == "Yes", published=pub, category=g("category", True)))
+            remake=g("remake", True) == "Yes", published=pub, category=g("category", True), site=site))
     return out
 
 
 def search(query: str, *, category: str = "1_2", filter_: int = 0, http: httpx.Client | None = None,
-           timeout: float = 20) -> list[NyaaResult]:
-    """Search nyaa (newest first from the feed; callers usually sort by seeders)."""
-    global _last_request
-    wait = 1.0 - (time.monotonic() - _last_request)  # be polite: <= 1 request/s
+           timeout: float = 20, site: str = "nyaa") -> list[NyaaResult]:
+    """Search nyaa or sukebei (newest first from the feed; callers usually sort by seeders)."""
+    base = SITES[site]
+    wait = 1.0 - (time.monotonic() - _last_request.get(site, 0.0))  # be polite: <= 1 request/s per site
     if wait > 0:
         time.sleep(wait)
-    _last_request = time.monotonic()
-    url = f"{NYAA}/?" + urlencode({"page": "rss", "q": query, "c": category, "f": filter_})
+    _last_request[site] = time.monotonic()
+    url = f"{base}/?" + urlencode({"page": "rss", "q": query, "c": category, "f": filter_})
     client = http or httpx.Client(timeout=timeout, headers={"User-Agent": "AnimeHound/0.1 (personal library manager)"})
     try:
         r = client.get(url)
         r.raise_for_status()
-        return parse_rss(r.text)
+        return parse_rss(r.text, site)
     finally:
         if http is None:
             client.close()
