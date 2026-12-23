@@ -473,8 +473,12 @@ class Organizer:
         show = os.path.relpath(dest, dest_root).split(os.sep, 1)[0]
         prefix = os.path.join(dest_root, show) + "/"
         name = os.path.basename(f["path"])
-        for row in self.db.query("SELECT path FROM files WHERE size=? AND status='present' AND "
-                                 "substr(path, 1, ?)=? AND path!=?", (f["size"], len(prefix), prefix, f["path"])):
+        # a range on the unique path index: only this show folder's rows are read
+        # (substr() forced a scan of every file of that size; slow on big libraries)
+        for row in self.db.query("SELECT path, size FROM files WHERE path > ? AND path < ? AND status='present' "
+                                 "AND path != ?", (prefix, prefix[:-1] + "0", f["path"])):
+            if row["size"] != f["size"]:
+                continue
             if os.path.basename(row["path"]) == name and os.path.isfile(row["path"]):
                 return row["path"]
         return None
