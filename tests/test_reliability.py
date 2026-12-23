@@ -110,3 +110,14 @@ def test_undecodable_file_name_is_skipped_not_fatal(tmp_path, db, settings):
     _, st = sc.scan()
     assert st.releases_seen == 1
     assert any("not valid UTF-8" in e for e in st.errors)
+
+
+def test_unmatched_japanese_episode_names_go_to_review_not_non_anime(tmp_path, db, settings):
+    from animehound.scanner import Scanner
+    root = tmp_path / "dl"
+    root.mkdir()
+    (root / "[字幕組] 見知らぬ番組 第01話 [1080p].mp4").write_bytes(b"x")
+    sc = Scanner(db, settings)
+    sc.add_root(str(root))
+    sc.scan()
+    assert db.scalar("SELECT auto_class FROM releases") == "uncertain"

@@ -100,6 +100,10 @@ def composition_category(f: ReleaseFacts) -> str | None:
     return best if counts[best] else "other"
 
 
+# 話 is the counter Japanese uses for TV anime episodes (Chinese releases say 集)
+_JP_EPISODE = re.compile(r"第\s*[0-9０-９一二三四五六七八九十百]+\s*話|(?<![0-9])[0-9０-９]{1,4}話")
+
+
 def classify(facts: ReleaseFacts, matches: list[MatchCandidate],
              meta: dict[int, dict], policy: ClassificationPolicy,
              extra: list[tuple[float, str]] | None = None) -> Classification:
@@ -168,6 +172,9 @@ def classify(facts: ReleaseFacts, matches: list[MatchCandidate],
     if pr.has_japanese:
         score += 0.5
         reasons.append("Japanese script in name")
+    if _JP_EPISODE.search(facts.name):
+        score += 0.6
+        reasons.append("Japanese episode counter (第N話 / N話)")
     if pr.is_scene_style:
         score -= 0.8
         reasons.append("scene-style naming (common for non-anime)")
