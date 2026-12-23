@@ -1,18 +1,20 @@
 """Megawan's Home portrait. The half-cell sprite is drawn at native terminal resolution."""
 
+from functools import lru_cache
 from pathlib import Path
 from time import monotonic
 
+from PIL import Image
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Static
 
-from .theme import LAV, MINT, PANEL, PINK
+from .theme import LAV, PANEL, PINK
 
 ART = Path(__file__).resolve().parents[1] / "assets" / "megawan"
-SPRITE_ALIASES = {"night": "sleep", "offline": "error", "loading": "scanning", "empty": "idle", "organized": "match"}
+EMOTE_ALIASES = {"night": "sleep", "offline": "error", "loading": "scanning", "empty": "idle", "organized": "match"}
 LINES = {
     "default": "I saved your place. One more episode?",
     "empty": "An empty shelf! I call dibs on the OVA section.",
@@ -31,55 +33,21 @@ LINES = {
     "favorite": "Top shelf it is! ♥",
 }
 
-# Two pixel rows per cell. Keep the glasses and highlights crisp even without graphics.
-FUR = "#fff7e7"
-COLORS = {".": PANEL, "k": "#4b3051", "w": FUR, "p": "#ff98aa", "s": "#ffda78",
-          "l": LAV, "m": MINT, "b": "#9ad9ff", "r": "#c87b92"}
-SPRITE = (
-    "...ww............ww....",
-    "...wpww..ww.ww.wwpw....",
-    "...wppwwwwwwwwswppw....",
-    "...wppwwwwwwwssswww....",
-    "...wwkkkkkwwwkkkkkw....",
-    "..wwkwwwwwkwkwwwwwkw...",
-    "..wkkwwkkwkkkwwkkwkk...",
-    "..wwkwwrkwkwkwwrkwkw...",
-    ".wwwkwwwwwkwkwwwwwkww..",
-    "..wppkkkkkwkwkkkkkppw..",
-    ".wwppwwwwwwwwwwwwwppww.",
-    "...wwwwwwkwkwkwwwwww..w",
-    ".....wwwwwkwkwwwww...ww",
-    "....lllpwwwwwwwplll.www",
-    "...llllmlppspplmllllwpw",
-    "...llmmmlllslllmmmllwp.",
-    "....mwwwmlllllmwwwmww..",
-    ".....www..lll..www.....",
-)
-EYES = {
-    "sleep": ("wwwww", "wkkkw"), "blink": ("wwwww", "wkkkw"),
-    "match": ("wwkww", "wkwkw"), "favorite": ("wpwpw", "wwpww"),
-    "rare": ("wsssw", "wwsww"), "error": ("wwkww", "wbkbw"),
-    "recommend": ("wkkkw", "wwkww"), "backlog": ("wkkkw", "wwkww"),
-    "no_results": ("wkkkw", "wkwkw"), "searching": ("wkkww", "wrkww"),
-    "scanning": ("wwkkw", "wwrkw"), "duplicate": ("wkwww", "wrwww"),
-}
 
-
+@lru_cache(maxsize=24)
 def sprite(pose: str) -> Text:
-    pixels = list(SPRITE)
-    if pose in EYES:
-        for row, eye in enumerate(EYES[pose], 6):
-            line = pixels[row]
-            pixels[row] = line[:5] + eye + line[10:13] + eye + line[18:]
-    if pose in ("scanning", "recommend", "favorite", "duplicate"):
-        pixels[15:18] = ["...llmmmmbbbbbmmmmllwp.", "....mwwwmbbkbbmwwwmww..", ".....www.bbbbb.www....."]
-    result = Text(no_wrap=True)
-    for i in range(0, len(pixels), 2):
-        if i:
-            result.append("\n")
-        for top, bottom in zip(pixels[i], pixels[i + 1], strict=True):
-            result.append("▀", f"{COLORS[top]} on {COLORS[bottom]}")
-    return result
+    """Pack two rows of the rendered portrait into each terminal cell."""
+    with Image.open(ART / f"face-{pose}.png") as pixels:
+        canvas = Image.new("RGB", pixels.size, PANEL)
+        canvas.paste(pixels, mask=pixels)
+    face = Text(no_wrap=True)
+    for y in range(0, canvas.height, 2):
+        if y:
+            face.append("\n")
+        for x in range(canvas.width):
+            top, bottom = (canvas.getpixel((x, row)) for row in (y, y + 1))
+            face.append("▀", "#%02x%02x%02x" % top + " on #%02x%02x%02x" % bottom)
+    return face
 
 
 class Megawan(Widget, can_focus=False):
@@ -136,13 +104,13 @@ class Megawan(Widget, can_focus=False):
             if not isinstance(self.app.screen, ModalScreen) and self.portrait.image != image:
                 self.portrait.image = image
             return
-        pose = SPRITE_ALIASES.get(mood, mood)
+        pose = EMOTE_ALIASES.get(mood, mood)
         if self.text_only:
-            eyes = {"sleep": "-ω-", "blink": "-ω-", "match": "^ω^", "error": "ó_ò",
-                    "favorite": "♥ω♥", "no_results": "o_o"}.get(pose, "oωo")
-            self.face.update(Text(f"U·{eyes}·U", style=PINK))
+            eyes = {"sleep": "−ᴥ−", "blink": "−ᴥ−", "match": "^ᴥ^", "error": "ó_ò",
+                    "favorite": "♥ᴥ♥", "no_results": "o_o"}.get(pose, "・ᴥ・")
+            self.face.update(Text(f"U{eyes}U", style=PINK))
         else:
-            self.face.update(sprite(pose))
+            self.face.update(sprite(mood))
 
     def on_click(self):
         if not self.app.core.settings.reduced_motion:

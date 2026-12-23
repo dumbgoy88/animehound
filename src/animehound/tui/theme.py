@@ -57,8 +57,8 @@ Button:hover {{ tint: {LAV} 12%; }}
 
 Dashboard {{ padding: 0 1; }}
 #desk {{ height: auto; background: {PANEL}; padding: 0 1; align-vertical: middle; }}
-Megawan {{ width: 23; height: 9; margin-right: 2; }}
-Megawan .cover {{ width: 18; height: 100%; margin: 0; }}
+Megawan {{ width: 29; height: 11; margin-right: 2; }}
+Megawan .cover {{ width: 22; height: 100%; margin: 0; }}
 Megawan.emote {{ width: 9; height: 1; }}
 #summary {{ height: auto; width: 1fr; }}
 #speech {{ border: round {EDGE}; color: {INK}; background: {RAISED}; }}
