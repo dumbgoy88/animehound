@@ -143,12 +143,13 @@ Use `animehound collections` to list smart collections and `animehound collectio
 
 The shortcut labels below match the applications' own help and headers.
 
-> **TUI Global** `1`/`F1` Dashboard · `2`/`F2` Library · `3`/`F3` Review · `4`/`F4` Organize · `5`/`F5` Discover · `6`/`F6` Duplicates · `7`/`F7` History · `?` help · `q` quit
+> **TUI Global** `1`/`F1` Dashboard · `2`/`F2` Library · `3`/`F3` Review · `4`/`F4` Organize · `5`/`F5` Discover · `6`/`F6` Duplicates · `7`/`F7` History · `8`/`F8` Search · `?` help · `ctrl+p` command palette · `q` quit
 
 > **TUI Lists** `j/k` move · `g/G` top/bottom · `space` select · `ctrl+a` select all visible · `/` search · `esc` clear selection
 
 > **TUI Library** `r` then `1-9`/`0` rate (0 = 10; `r -` clears) · `f` favourite · `w` completed · `p` plan to watch · `d` dropped
-> `t` tag selection · `T` negative tag · `x` exclude from training · `enter`/`e` episode picker (`enter` play · `a` play from here · `w` watched · `x` extras) · `o` open folder · `P` play next episode
+> `t` tag selection · `T` negative tag · `x` exclude from training · `enter`/`e` episode picker (`enter` play · `a` play from here · `w` watched · `x` extras) · `o` open folder · `P` play next episode · `y`/`Y` copy title/path
+> The status picker also filters favourites, unrated and not-on-disk titles; sort by size on disk to find what eats your drives. Both pickers are remembered.
 
 > **GUI Library** Space/ctrl/shift to multi-select · 1–9,0 rate · F favourite · W completed · P plan · D dropped · T tag · Enter details · O open folder · ctrl+P play next
 
@@ -157,6 +158,8 @@ The shortcut labels below match the applications' own help and headers.
 Terminal Library and Discover can show catalog cover art via `textual-image`. The renderer supports the Kitty graphics protocol, Sixel, and a Unicode half-cell fallback. Covers clear behind modal dialogs. Set `ANIMEHOUND_TUI_COVERS=halfcell` to force plain half-block covers (any terminal), or `ANIMEHOUND_TUI_TEXT_ONLY=1` before launching the TUI or set `tui_covers = "off"` to disable terminal covers. The GUI and TUI share the cover cache. Set `fetch_artwork = false` to use cached artwork only.
 
 ## Discover anime
+
+In the TUI, Discover starts with quick picks: **tonight** (short things you already own but haven't watched), **short binge** (13 episodes or fewer), **movie night**, **surprise me** and **80s & 90s**. The menu describes every mode in plain words and remembers the one you used last.
 
 ```sh
 animehound recommend --mode shelves --count 60
@@ -216,6 +219,12 @@ Nothing you pick is lost when the torrent client is closed. The pick stays on th
 - Run `animehound import list.xml --format mal` or `animehound import list.json --format anilist`. Imports match known provider IDs, skip unknown titles, and set watch status, episode counts, and nonzero scores.
 - Run `animehound backup` for a consistent SQLite snapshot. Close other AnimeHound interfaces and stop the watcher before `animehound backup --restore /path/to/snapshot.sqlite3`. Restore first saves the current database to a separate backup.
 - Run `animehound export backup -o animehound.tar.gz` to archive the database, existing `config.toml`, and a manifest. The archive excludes credentials and media. Extract its SQLite file before using `backup --restore`.
+
+## Megawan
+
+Megawan is the resident archivist. He lives on the Home tab (and the desktop sidebar), reacts to what the app is doing (sniffing through a scan, excited about new finds, puzzled by empty searches, worried by errors or offline drives, sleepy late at night) and now and then makes a one-line remark. Remarks that mention numbers use your real data. Errors, warnings and confirmations always stay plain.
+
+Turn him off with `show_mascot = false`, keep him but silence the remarks with `mascot_dialogue = false`, or stop all animation with `reduced_motion = true`, either in `config.toml`, in the GUI Settings page, or from the TUI command palette (`ctrl+p`, type "Megawan"). He uses timers only (a blink every few seconds, a nap after ten idle minutes), so he costs no CPU while idle.
 
 ## Providers, privacy, and troubleshooting
 
