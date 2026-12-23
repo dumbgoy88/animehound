@@ -205,6 +205,8 @@ class Settings(BaseModel):
     # the top level of each folder and scans what's new or modified; 0 turns it off
     quick_scan_seconds: int = 60
     show_mascot: bool = True
+    mascot_dialogue: bool = True        # Megawan's occasional one-line remarks
+    reduced_motion: bool = False        # no mascot animation / transitions
 
 
 def atomic_write_text(path: Path, text: str, mode: int = 0o644) -> None:

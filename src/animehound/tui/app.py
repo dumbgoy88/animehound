@@ -40,6 +40,9 @@ if os.environ.get("ANIMEHOUND_TUI_TEXT_ONLY") != "1":
 
 PINK, MINT, LAV, PEACH = "#f4a7c3", "#a8e6cf", "#c3b1e1", "#ffd3b6"
 MASCOT = "  ∩＿∩\n (･ω･ ) woof\n ┃  ┃🦴"
+# moods App.megawan() may send; the mascot widget maps each to an expression
+MASCOT_MOODS = ("default", "idle", "sleep", "scanning", "searching", "match", "rare", "no_results", "duplicate",
+                "error", "offline", "empty", "recommend", "backlog", "organized", "favorite", "loading", "night")
 
 CSS = f"""
 Screen {{ background: #1b1b24; }}
@@ -517,6 +520,11 @@ class SearchView(Vertical):
             elif self.query_one(".search-q", Input).has_focus and not any(
                     v == "searching…" for v in self.state.values()):
                 t.focus()
+        if not any(v == "searching…" for v in self.state.values()):
+            if self.hits:
+                self.app.megawan("match", count=len(self.hits), have=sum(1 for h in self.hits if h.have))
+            else:
+                self.app.megawan("no_results")
         self._status()
 
     @on(DataTable.RowSelected, ".search-table")
@@ -1077,6 +1085,8 @@ class LibraryPane(ListPane):
         ids = self._ids()
         cur = self.app.core.db.scalar("SELECT favorite FROM user_anime WHERE anime_id=?", (ids[0],)) if ids else 0
         self.app.core.library.set_favorite(ids, not cur)
+        if not cur:
+            self.app.megawan("favorite", count=len(ids))
         self.after_bulk()
         self.reload()
 
@@ -1568,6 +1578,8 @@ class OrganizePane(ListPane):
         self.app.call_from_thread(
             self.app.notify, f"plan {pid} {res['status']}: {res['done']} done, {res['failed']} failed" + why,
             severity="warning" if res["failed"] else "information", timeout=20 if res["failed"] else 10)
+        self.app.call_from_thread(self.app.megawan, "error" if res["failed"] else "organized",
+                                  done=res["done"], failed=res["failed"])
         self.app.call_from_thread(self.reload)
 
     def action_rollback(self) -> None:
@@ -1664,6 +1676,7 @@ class DiscoverPane(ListPane):
         res = self.app.core.recommender().run(p)
         self.run_id = res.run_id
         self.app.call_from_thread(self.reload)
+        self.app.call_from_thread(self.app.megawan, "recommend", count=len(res.items))
         if res.note:
             self.app.call_from_thread(self.app.notify, res.note, timeout=12)
 
@@ -1946,6 +1959,18 @@ class AnimeHoundTUI(App):
     def log_line(self, msg: str) -> None:
         self.query_one("#log", RichLog).write(_safe_markup(msg))
 
+    def megawan(self, mood: str, line: str | None = None, **facts) -> None:
+        """Tell the mascot what just happened. Mood is one of MASCOT_MOODS; `line` is an
+        optional remark (shown only when dialogue is on); `facts` carry real numbers a remark
+        may quote (new=, gone=, count=...). Never raises: the mascot is decoration."""
+        if not self.core.settings.show_mascot:
+            return
+        try:
+            for w in self.query("Megawan"):
+                w.react(mood, line, **facts)
+        except Exception:  # noqa: BLE001
+            _log.debug("mascot reaction failed", exc_info=True)
+
     def notify(self, message, *, title: str = "", severity="information", timeout=None, markup: bool = True):
         if markup and isinstance(message, str):
             from textual.content import Content
@@ -2089,6 +2114,7 @@ class AnimeHoundTUI(App):
                f"{st.releases_changed} download(s) changed or finished")
         self.call_from_thread(self.log_line, f"[green]{_e(msg)}[/]")
         self.call_from_thread(self.notify, msg, timeout=8)
+        self.call_from_thread(self.megawan, "match", new=st.releases_new, changed=st.releases_changed)
         self.call_from_thread(self._after_scan)
 
     def action_scan(self, auto: bool = False) -> None:
@@ -2115,10 +2141,12 @@ class AnimeHoundTUI(App):
                 last[0] = now
                 self.call_from_thread(setattr, self, "title", f"AnimeHound · scanning {i}/{n}")
         self.call_from_thread(self.log_line, "scanning…")
+        self.call_from_thread(self.megawan, "scanning")
         try:
             _, st = core.scanner().scan(progress=progress, cancel=cancel)
         except Exception as e:  # noqa: BLE001 - reported, never fatal
             self.call_from_thread(self.notify, f"scan failed: {e}", severity="error", timeout=10)
+            self.call_from_thread(self.megawan, "error")
             return
         finally:
             self._scan_cancel = None
@@ -2133,6 +2161,9 @@ class AnimeHoundTUI(App):
         self.call_from_thread(self.notify, msg + ("" if not st.roots_unavailable else
                                                   f"\n{len(st.roots_unavailable)} folder(s) unavailable"),
                               timeout=10)
+        self.call_from_thread(self.megawan, "offline" if st.roots_unavailable else "match" if st.releases_new else "idle",
+                              new=st.releases_new, changed=st.releases_changed, gone=st.releases_missing,
+                              unavailable=len(st.roots_unavailable))
         self.call_from_thread(self._after_scan)
 
     def _after_scan(self) -> None:
