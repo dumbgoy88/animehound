@@ -87,3 +87,26 @@ def test_terminal_escapes_in_untrusted_names_are_stripped():
     con.print(evil)
     assert "\x1b]52" not in con.export_text(styles=False)
     assert "a\tb\nc" == Text("a\tb\nc").plain   # tabs and newlines survive
+
+
+def test_destination_names_drop_controls_and_bidi_overrides():
+    from animehound.organize.templates import sanitize_component
+    assert sanitize_component("Show\u202evkm.exe") == "Showvkm.exe"
+    assert sanitize_component("a\x1b]0;x\x07b\x9bc") == "a]0;xbc"
+    assert sanitize_component("進撃の巨人 - 01.mkv") == "進撃の巨人 - 01.mkv"
+
+
+def test_undecodable_file_name_is_skipped_not_fatal(tmp_path, db, settings):
+    """Old torrents can carry Shift-JIS names; one of them used to abort the whole scan."""
+    import os
+    from animehound.scanner import Scanner
+    root = tmp_path / "dl"
+    root.mkdir()
+    (root / "Gakuen Alice - 01.mkv").write_bytes(b"x")
+    with open(os.path.join(os.fsencode(root), b"[Grp] \x83A\x83j\x83\x81 - 01.mkv"), "wb") as fh:
+        fh.write(b"x")
+    sc = Scanner(db, settings)
+    sc.add_root(str(root))
+    _, st = sc.scan()
+    assert st.releases_seen == 1
+    assert any("not valid UTF-8" in e for e in st.errors)

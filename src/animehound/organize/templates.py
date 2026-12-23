@@ -24,7 +24,8 @@ VARIABLES = ["title", "english_title", "japanese_title", "romanized_title", "yea
              "release_group", "source", "provider_id", "release_name"]
 
 _WIN_BAD = re.compile(r'[<>:"\\|?*]')
-_CTRL = re.compile(r"[\x00-\x1f\x7f]")
+# C0/C1 controls and bidi overrides (a "\u202e" name can disguise its extension)
+_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 _RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 MAX_COMPONENT_BYTES = 240  # leave room for temp prefixes under the 255-byte limit
 

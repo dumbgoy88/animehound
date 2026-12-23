@@ -121,6 +121,14 @@ def root_available(path: str, expected_dev: int | None = None) -> tuple[bool, st
     return True, "ok"
 
 
+def _utf8_name(name: str) -> bool:
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:   # undecodable bytes surface as lone surrogates
+        return False
+    return True
+
+
 def mount_point_of(path: str) -> str:
     p = os.path.realpath(path)
     while not os.path.ismount(p):
@@ -164,6 +172,12 @@ class Walker:
             return
         for e in entries:
             if e.name.startswith(".") or e.name in SKIP_NAMES:
+                continue
+            if not _utf8_name(e.name):
+                # e.g. Shift-JIS names from old torrents: can't be stored or matched as text;
+                # skip just this entry (it used to abort the whole scan) and say so
+                shown = os.fsencode(e.path).decode("utf-8", "backslashreplace")
+                self.errors.append(f"{shown}: name is not valid UTF-8 (skipped; rename it to include it)")
                 continue
             if self._excluded(e.path):
                 continue
