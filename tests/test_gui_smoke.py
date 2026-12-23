@@ -64,3 +64,40 @@ def test_gui_pages_and_setup(db, monkeypatch):
         assert QThreadPool.globalInstance().waitForDone(5000)
         app.processEvents()
         win.close()
+
+
+def test_companion_preferences_apply_live(db):
+    from animehound.gui.theme import stylesheet
+
+    app = QApplication.instance() or QApplication([])
+    core = App(paths=get_paths().ensure())
+    core.__dict__["db"] = db
+    core.settings.first_run_complete = True
+    core.settings.fetch_artwork = False
+    core.save_settings()
+    old_style = app.styleSheet()
+    app.setStyleSheet(stylesheet())
+    win = MainWindow(core)
+    try:
+        win.show()
+        app.processEvents()
+        dog = win.companion
+        assert dog.isVisible() and dog.blink.isActive()
+        assert not dog.portrait.pixmap().isNull()
+        assert all(not win.nav.item(i).icon().isNull() for i in range(win.nav.count()))
+        settings = win.goto("SettingsPage")
+        settings.mascot.setChecked(False)
+        settings.dialogue.setChecked(False)
+        settings.reduced_motion.setChecked(True)
+        settings.save()
+        saved = load_settings(core.paths)
+        assert saved.reduced_motion and not saved.mascot_dialogue and not saved.show_mascot
+        assert dog.isHidden() and not dog.blink.isActive()
+        settings.mascot.setChecked(True)
+        settings.save()
+        assert dog.isVisible() and dog.speech.isHidden() and not dog.blink.isActive()
+        win.goto("LibraryPage")
+        assert dog.pose == "idle"
+    finally:
+        win.close()
+        app.setStyleSheet(old_style)

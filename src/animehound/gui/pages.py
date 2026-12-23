@@ -179,9 +179,6 @@ class DashboardPage(Page):
         top = QHBoxLayout()
         top.addWidget(header("AnimeHound", "Your anime library, safely organized — and a discovery engine that "
                                            "explains itself."), 1)
-        self.mascot = QLabel()
-        self.mascot.setPixmap(win.mascot_pixmap(96))
-        top.addWidget(self.mascot)
         lay.addLayout(top)
         self.cards = QGridLayout()
         lay.addLayout(self.cards)
