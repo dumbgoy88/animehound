@@ -941,6 +941,7 @@ class LibraryPane(ListPane):
         Binding("t", "tag(1)", "Tag"), Binding("T", "tag(-1)", show=False), Binding("x", "exclude", show=False),
         Binding("slash", "search", "Search"), Binding("o", "open", "Folder"), Binding("P", "play", "Play next"),
         Binding("e", "episodes", "Episodes"), Binding("D", "get", "Download"),
+        Binding("y", "copy('title')", "Copy title", show=False), Binding("Y", "copy('path')", "Copy path", show=False),
         Binding("ctrl+r", "reload", show=False),
     ]
 
@@ -948,17 +949,23 @@ class LibraryPane(ListPane):
         yield Static("", id="rate-banner")
         with Horizontal(classes="bar"):
             yield Input(placeholder="fuzzy search (/)", id="lib-search")
-            yield Select([("all", "all"), ("unwatched", "unwatched"), ("completed", "completed"),
-                          ("watching", "watching"), ("plan", "plan_to_watch"), ("dropped", "dropped")],
-                         value="all", id="lib-status", allow_blank=False)
-            yield Select([("title", "title"), ("year", "year"), ("rating", "rating"), ("added", "added")],
-                         value="title", id="lib-sort", allow_blank=False)
+            saved = self.app.core.db.kv_get("tui.library_view") or {}
+            statuses = [("all", "all"), ("unwatched", "unwatched"), ("completed", "completed"),
+                        ("watching", "watching"), ("plan", "plan_to_watch"), ("dropped", "dropped"),
+                        ("favourites", "favorites"), ("unrated", "unrated"), ("not on disk", "not_owned")]
+            sorts = [("title", "title"), ("year", "year"), ("rating", "rating"), ("recently added", "added"),
+                     ("size on disk", "size"), ("score", "score")]
+            st, so = saved.get("status", "all"), saved.get("sort", "title")
+            yield Select(statuses, value=st if st in dict(statuses).values() else "all", id="lib-status",
+                         allow_blank=False)
+            yield Select(sorts, value=so if so in dict(sorts).values() else "title", id="lib-sort",
+                         allow_blank=False)
         with Horizontal():
             yield PaneTable(cursor_type="row", zebra_stripes=True)
             yield VerticalScroll(cover_widget("lib-cover"), Static("", id="lib-detail"), id="detail")
 
     def on_mount(self) -> None:
-        self.table.add_columns("title", "year", "fmt", "eps", "status", "★", "rating", "tags")
+        self.table.add_columns("title", "year", "fmt", "eps", "status", "★", "rating", "size", "tags")
         self.query_one("#rate-banner").display = False
         self.reload()
 
@@ -968,7 +975,16 @@ class LibraryPane(ListPane):
         text = self.query_one("#lib-search", Input).value or None
         st = self.query_one("#lib-status", Select).value
         sort = self.query_one("#lib-sort", Select).value
-        rows = core.library.entries(EntryFilter(text=text, status=None if st == "all" else st, sort=sort))
+        flt = EntryFilter(text=text, sort=sort)
+        if st == "favorites":
+            flt.favorite = True
+        elif st == "unrated":
+            flt.unrated = True
+        elif st == "not_owned":
+            flt.owned = False
+        elif st != "all":
+            flt.status = st
+        rows = core.library.entries(flt)
         if text and not rows:
             # fuzzy fallback via catalog matcher, limited to library entries
             ids = {r["id"] for r in core.library.search_catalog(text, 40)}
@@ -986,6 +1002,7 @@ class LibraryPane(ListPane):
             t.add_row(Text(("● " if k in self.selected else "") + title, style=PINK if k in self.selected else ""),
                       str(r["year"] or ""), r["format"] or "", str(r["episodes"] or ""), r["status"] or "",
                       Text("★", style=PEACH) if r["favorite"] else "", rating_compact(r["rating"]),
+                      Text(human(r["bytes"]) if r["bytes"] else "—", style="" if r["n_present"] else "dim"),
                       tags.get(r["id"], ""), key=k)
         if cur:
             try:
@@ -1002,7 +1019,32 @@ class LibraryPane(ListPane):
 
     @on(Select.Changed)
     def _sel(self) -> None:
+        try:   # remember the view for next time
+            self.app.core.db.kv_set("tui.library_view", {"status": self.query_one("#lib-status", Select).value,
+                                                          "sort": self.query_one("#lib-sort", Select).value})
+        except Exception:  # noqa: BLE001
+            pass
         self.reload()
+
+    def action_copy(self, what: str) -> None:
+        """y copies the title(s), Y the folder/file path(s) of the selection (terminal clipboard, OSC 52)."""
+        ids = self._ids()
+        if not ids:
+            return
+        db = self.app.core.db
+        if what == "title":
+            vals = [db.scalar("SELECT title FROM anime WHERE id=?", (i,)) for i in ids]
+        else:
+            vals = [r["path"] for i in ids for r in db.query(
+                "SELECT path FROM release_effective WHERE eff_anime_id=? AND status='present' ORDER BY path", (i,))]
+        vals = [v for v in vals if v]
+        if not vals:
+            self.app.notify("nothing to copy (no file on disk)" if what == "path" else "nothing to copy",
+                            severity="warning")
+            return
+        self.app.copy_to_clipboard("\n".join(vals))
+        self.app.notify(f"copied {len(vals)} {what}{'s' if len(vals) > 1 else ''}" if len(vals) > 1
+                        else f"copied: {_e(vals[0][:120])}", timeout=3)
 
     def action_search(self) -> None:
         self.query_one("#lib-search", Input).focus()
@@ -2060,6 +2102,44 @@ class AnimeHoundTUI(App):
 
     def action_help(self) -> None:
         self.push_screen(HelpScreen())
+
+    def get_system_commands(self, screen):
+        """ctrl+p palette: every screen and global action, searchable by name."""
+        from textual.app import SystemCommand
+        yield from super().get_system_commands(screen)
+        for key, tab, name, what in (("1", "dash", "Home", "stats, continue watching, activity log"),
+                                     ("2", "lib", "Library", "your anime: rate, tag, play, episodes"),
+                                     ("3", "review", "Review", "check uncertain matches"),
+                                     ("4", "org", "Organize", "plan, approve and apply file organization"),
+                                     ("5", "disc", "Discover", "recommendations and rapid review"),
+                                     ("6", "dup", "Duplicates", "duplicate and alternate releases"),
+                                     ("7", "hist", "History", "applied plans and rollback"),
+                                     ("8", "search", "Search", "nyaa and XDCC")):
+            yield SystemCommand(f"Go to {name}  ({key})", what, lambda t=tab: self.action_tab(t))
+        yield SystemCommand("Scan all folders  (S)", "read-only rescan in the background", self.action_scan)
+        yield SystemCommand("Downloads  (ctrl+d)", "torrents waiting for the client, XDCC progress",
+                            self.action_downloads)
+        yield SystemCommand("Update the offline catalog  (C)", "download and import the anime database",
+                            self.action_catalog)
+        yield SystemCommand("Keys  (?)", "every key binding", self.action_help)
+        st = self.core.settings
+        for attr, label, help_ in (("show_mascot", "Megawan", "the mascot on the Home tab"),
+                                   ("mascot_dialogue", "Megawan's remarks", "his occasional one-liners"),
+                                   ("reduced_motion", "Reduced motion", "no mascot animation")):
+            state = "on" if getattr(st, attr) else "off"
+            yield SystemCommand(f"{label}: {state} → turn {'off' if state == 'on' else 'on'}", help_,
+                                lambda a=attr: self.toggle_setting(a))
+
+    def toggle_setting(self, attr: str) -> None:
+        st = self.core.settings
+        setattr(st, attr, not getattr(st, attr))
+        self.core.save_settings()
+        for w in self.query("Megawan"):          # the mascot widget re-reads its settings
+            if hasattr(w, "apply_settings"):
+                w.apply_settings()
+            elif attr == "show_mascot":
+                w.display = st.show_mascot
+        self.notify(f"{attr.replace('_', ' ')}: {'on' if getattr(st, attr) else 'off'}", timeout=3)
 
     _scan_cancel: threading.Event | None = None
     _quick_running = False
