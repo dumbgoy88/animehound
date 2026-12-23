@@ -38,34 +38,12 @@ if os.environ.get("ANIMEHOUND_TUI_TEXT_ONLY") != "1":
     except Exception:  # pragma: no cover - optional dependency
         CoverImage = None
 
-PINK, MINT, LAV, PEACH = "#f4a7c3", "#a8e6cf", "#c3b1e1", "#ffd3b6"
+from .theme import CSS, LAV, MINT, PEACH, PINK, RATING_COLORS
+
 MASCOT = "  ∩＿∩\n (･ω･ ) woof\n ┃  ┃🦴"
 # moods App.megawan() may send; the mascot widget maps each to an expression
 MASCOT_MOODS = ("default", "idle", "sleep", "scanning", "searching", "match", "rare", "no_results", "duplicate",
                 "error", "offline", "empty", "recommend", "backlog", "organized", "favorite", "loading", "night")
-
-CSS = f"""
-Screen {{ background: #1b1b24; }}
-DataTable {{ height: 1fr; }}
-DataTable > .datatable--cursor {{ background: #3b3150; }}
-#detail {{ width: 46%; border-left: tall {LAV}; padding: 0 1; }}
-.cover {{ width: 24; height: 16; margin: 0 1 1 0; }}
-#rate-banner, #rc-rate-banner {{ height: 1; padding: 0 1; background: #2c2438; }}
-#side {{ width: 46%; border-left: tall {LAV}; padding: 0 1; }}
-#org-progress-row {{ height: 1; display: none; }}
-#org-progress {{ width: 42; }}
-#org-progress-text {{ width: 1fr; }}
-#detail:focus, #side:focus {{ border-left: tall {PINK}; background: #20202c; }}
-.bar {{ height: auto; padding: 0 1; }}
-.bar Input {{ width: 1fr; }}
-.bar Select {{ width: 24; }}
-.title {{ color: {PINK}; text-style: bold; }}
-.muted {{ color: #8a8aa0; }}
-#mascot {{ color: {PEACH}; }}
-ModalScreen {{ align: center middle; }}
-.modal {{ width: 80; height: auto; max-height: 90%; border: round {PINK}; background: #24243a; padding: 1 2; }}
-Button {{ margin: 0 1; }}
-"""
 
 HELP = """
 # AnimeHound keys
@@ -112,17 +90,13 @@ DECISION_TEXT = {
 }
 
 
-RATING_COLORS = {1: "#e06c75", 2: "#e06c75", 3: "#e5866b", 4: "#e5a06b", 5: "#e5c07b", 6: "#d7d27a",
-                 7: "#b5d67a", 8: "#98c379", 9: "#7fd6b5", 10: "#f4a7c3"}
-
-
 def rating_meter(v, number: bool = True) -> Text:
     """10-step meter like ████████░░ 8, coloured from red (1) to pink (10)."""
     if v is None:
         return Text("")
     n = max(0, min(10, round(float(v))))
     t = Text("█" * n, style=RATING_COLORS.get(n, ""))
-    t.append("░" * (10 - n), style="#4a4a5c")
+    t.append("░" * (10 - n), style="#665579")
     if number:
         t.append(f" {float(v):g}", style=f"bold {RATING_COLORS.get(n, '')}")
     return t
@@ -135,7 +109,7 @@ def rating_compact(v) -> Text:
     n = max(0, min(10, round(float(v))))
     col = RATING_COLORS.get(n, "")
     t = Text("█" * (n // 2) + ("▌" if n % 2 else ""), style=col)
-    t.append("░" * (5 - n // 2 - n % 2), style="#4a4a5c")
+    t.append("░" * (5 - n // 2 - n % 2), style="#665579")
     t.append(f"{float(v):>3g}", style=f"bold {col}")
     return t
 

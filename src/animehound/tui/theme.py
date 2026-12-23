@@ -1,0 +1,56 @@
+"""Archive club after dark — terminal palette and component styles."""
+
+BG, PANEL, RAISED = "#1c192b", "#262239", "#37304e"
+INK, MUTED, EDGE = "#fff4ed", "#bcb3d3", "#615476"
+PINK, MINT, LAV, PEACH, SKY = "#ffacce", "#97e5ce", "#c9b4ff", "#ffcb99", "#a9d9ff"
+RATING_COLORS = dict(enumerate((
+    MUTED, "#ff8b99", "#ff9e91", "#ffb68a", PEACH, "#ffe09b",
+    "#e1e9a6", "#ace6ae", MINT, SKY, PINK,
+)))
+
+CSS = f"""
+Screen {{ background: {BG}; color: {INK}; }}
+* {{ scrollbar-color: {EDGE}; scrollbar-background: {BG}; scrollbar-color-hover: {LAV};
+    scrollbar-color-active: {PINK}; }}
+Header, Footer {{ background: {RAISED}; color: {PINK}; }}
+HeaderClock {{ background: {PANEL}; color: {MINT}; }}
+FooterKey .footer-key--key {{ color: {PINK}; background: {PANEL}; }}
+FooterKey .footer-key--description {{ color: {INK}; }}
+Tabs, Tab {{ background: {PANEL}; color: {MUTED}; }}
+Tab:hover {{ background: {RAISED}; color: {INK}; }}
+Tab.-active {{ background: {RAISED}; color: {PINK}; text-style: bold; }}
+Tabs Underline {{ color: {PINK}; background: {EDGE}; }}
+DataTable {{ height: 1fr; background: {BG}; color: {INK}; }}
+DataTable > .datatable--header {{ background: {RAISED}; color: {LAV}; text-style: bold; }}
+DataTable > .datatable--even-row {{ background: {PANEL}; }}
+DataTable > .datatable--hover {{ background: {RAISED}; }}
+DataTable > .datatable--cursor {{ background: #48375a; color: {INK}; }}
+DataTable:focus > .datatable--cursor {{ background: #653c5c; color: {INK}; text-style: bold; }}
+Input, SelectCurrent {{ background: {PANEL}; border: tall {EDGE}; color: {INK}; }}
+Input:focus, Select:focus SelectCurrent {{ border: tall {PINK}; background: {RAISED}; }}
+Input > .input--placeholder {{ color: {MUTED}; }}
+OptionList {{ background: {PANEL}; color: {INK}; }}
+OptionList:focus > .option-list--option-highlighted {{ background: #653c5c; color: {INK}; }}
+Bar > .bar--bar {{ color: {MINT}; }}
+Bar > .bar--complete {{ color: {PINK}; }}
+#detail {{ width: 46%; border-left: tall {LAV}; padding: 0 1; }}
+.cover {{ width: 24; height: 16; margin: 0 1 1 0; }}
+#rate-banner, #rc-rate-banner {{ height: 1; padding: 0 1; background: {RAISED}; }}
+#side {{ width: 46%; border-left: tall {LAV}; padding: 0 1; }}
+#org-progress-row {{ height: 1; display: none; }}
+#org-progress {{ width: 42; }}
+#org-progress-text {{ width: 1fr; }}
+#detail:focus, #side:focus {{ border-left: tall {PINK}; background: {PANEL}; }}
+.bar {{ height: auto; padding: 0 1; }}
+.bar Input {{ width: 1fr; }}
+.bar Select {{ width: 24; }}
+.title {{ color: {PINK}; text-style: bold; }}
+.muted {{ color: {MUTED}; }}
+ModalScreen {{ align: center middle; background: {BG} 75%; }}
+.modal {{ width: 80; height: auto; max-height: 90%; border: round {PINK}; background: {PANEL}; padding: 1 2; }}
+Button {{ margin: 0 1; }}
+Button.-default {{ background: {RAISED}; color: {INK}; }}
+Button.-primary {{ background: {PINK}; color: {BG}; }}
+Button:focus {{ text-style: bold underline; }}
+Button:hover {{ tint: {LAV} 12%; }}
+"""
