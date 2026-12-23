@@ -1,18 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 -24 225 225" width="256" height="256">
 <title>Megawan • after-school archive club</title>
 <defs>
- <linearGradient id="fur" x2="0" y2="1"><stop stop-color="#fffdf4" /><stop offset="1" stop-color="#fff0e5" /></linearGradient>
- <linearGradient id="iris" x2="0" y2="1"><stop stop-color="#351e42" /><stop offset=".62" stop-color="#593657" /><stop offset="1" stop-color="#cf7882" /></linearGradient>
+ <linearGradient id="fur" x2="0" y2="1"><stop stop-color="#fffbef" /><stop offset="1" stop-color="#f8ead2" /></linearGradient>
+ <linearGradient id="iris" x2="0" y2="1"><stop stop-color="#163f93" /><stop offset=".55" stop-color="#3b8ee6" /><stop offset="1" stop-color="#a9e2ff" /></linearGradient>
+ <radialGradient id="blush"><stop stop-color="#ff8f9e" stop-opacity=".75" /><stop offset="1" stop-color="#ff8f9e" stop-opacity="0" /></radialGradient>
+ <clipPath id="eyeclip"><path d="M-15 2Q-12-11 0-12Q12-11 15 0Q12 12 0 13Q-12 12-15 2Z" /></clipPath>
  <path id="star" d="M0-13 4-5 13-4 7 3 8 12 0 8-8 12-7 3-13-4-4-5Z" fill="#ffdc7f" stroke-width="3" />
  <g id="eye">
-  <ellipse rx="12" ry="18" fill="url(#iris)" stroke-width="2" />
-  <path d="M-14-8Q-9-23 6-16" fill="none" stroke-width="5" />
-  <circle cx="-5" cy="-9" r="5.6" stroke="none" fill="white" />
-  <circle cx="5" cy="5" r="2.8" stroke="none" fill="#fff2ba" />
+  <path fill="#fffaf2" stroke="none" d="M-15 2Q-12-11 0-12Q12-11 15 0Q12 12 0 13Q-12 12-15 2Z" />
+  <g clip-path="url(#eyeclip)" stroke="none"><ellipse cx="2" cy="1" rx="10" ry="12" fill="url(#iris)" /><ellipse cx="2" cy="1" rx="2.2" ry="7" fill="#0f1d3a" /></g>
+  <path fill="none" stroke="#2a1a1c" stroke-width="5" d="M-17-1Q-11-13 3-13Q13-13 17-6" />
+  <path fill="none" stroke="#2a1a1c" stroke-width="2.5" d="M-16 0l-5-3" />
+  <path fill="none" stroke="#9a5f55" stroke-width="2" d="M-11 12q11 4 21-1" />
+  <circle cx="6" cy="-4" r="3.3" stroke="none" fill="white" /><circle cx="-2" cy="7" r="1.5" stroke="none" fill="white" />
  </g>
  <g id="lens">
-  <circle r="32" fill="#cdeeff" fill-opacity=".12" stroke-width="5.5" />
-  <path d="M-26-4Q-23-19-10-24M17 20l4-4" fill="none" stroke="white" stroke-width="4" />
+  <circle r="21" fill="#cdeeff" fill-opacity=".1" stroke-width="3.5" />
+  <path d="M-15-6Q-12-14-4-16" fill="none" stroke="white" stroke-width="3" />
  </g>
  <g id="paw">
   <path d="M-19 9Q-25-4-18-12Q-13-17-9-13Q-8-23 0-22Q8-22 9-14Q16-19 20-10Q24-4 19 8Q15 20 0 20Q-14 20-19 9Z" />
@@ -25,37 +29,36 @@
  </g>
  <path id="heart" fill="#ff789d" d="M0 15Q-26-1-16-11Q-8-18 0-8Q9-18 16-11Q26-1 0 15Z" />
 </defs>
-<g fill="url(#fur)" stroke="#432c4a" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
- <g id="head">
+<g fill="url(#fur)" stroke="#4b2e2c" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+ <g id="head" stroke-width="3.5">
+  <path d="M50 92C40 72 30 62 12 60C32 50 46 50 56 56C52 38 46 28 34 16C60 20 76 32 84 44C86 26 94 14 106 4C104 18 106 30 110 40C120 26 134 18 152 14C142 24 137 33 134 42C150 36 170 36 186 44C174 48 167 54 164 60C182 62 196 72 202 86L176 94Z" />
+  <path d="M112 40C162 40 188 66 189 104Q190 126 181 140L193 149 176 152Q150 170 112 170Q74 170 48 152L31 149 43 140Q34 126 35 104C36 66 62 40 112 40Z" />
+  <g stroke="none"><ellipse cx="66" cy="133" rx="19" ry="11" fill="url(#blush)" /><ellipse cx="158" cy="133" rx="19" ry="11" fill="url(#blush)" /></g>
+  <path fill="none" stroke="#f0788e" stroke-width="2" d="M57 137l4-6m4 7 4-6m4 6 4-6m70-1 4-6m4 7 4-6m4 6 4-6" />
+  <g fill="white" stroke="none"><circle cx="54" cy="129" r="2" /><circle cx="170" cy="129" r="2" /></g>
   <g id="ears">
-   <path fill="#efb484" d="M24 94C8 76 4 22 19 11Q35-1 87 51L154 41Q200 8 220 52L196 100Z" />
-   <path fill="#ff9caa" stroke="#ac605e" stroke-width="3" d="M31 83Q14 46 23 23Q36 22 66 58Z" />
-   <path stroke="none" d="M24 74L20 51 31 58 33 42 54 64Z" />
+   <path d="M66 52Q36 58 28 98Q22 134 20 174L30 164 33 178 42 165 50 175 52 160Q60 124 62 100Q64 74 78 56Z" />
+   <path fill="none" stroke="#c9a684" stroke-width="2.5" d="M44 84Q36 120 34 158" />
+   <g transform="rotate(-9 158 54)"><path d="M158 52Q188 58 196 98Q202 134 204 174L194 164 191 178 182 165 174 175 172 160Q164 124 162 100Q160 74 146 56Z" />
+   <path fill="none" stroke="#c9a684" stroke-width="2.5" d="M180 84Q188 120 190 158" /></g>
   </g>
-  <path d="M25 91Q31 75 46 62L39 58Q54 52 67 52Q81 38 103 36L91 25Q105 20 119 30Q130 16 151 23Q139 28 136 39Q157 42 171 54L186 55 180 61Q199 75 200 94Q210 96 216 106L204 107Q218 114 219 125L203 123 210 135Q190 136 173 149L178 151Q114 176 47 151L54 148Q34 134 15 136L22 124 6 126Q9 114 20 108L9 106Q14 95 25 91Z" />
-  <path fill="#f4ced2" stroke="none" d="M29 119Q43 140 75 144L63 147Q114 166 169 145L158 144Q182 139 196 119L191 132 199 131 165 149Q113 168 57 149L30 132 36 132Z" />
-  <path fill="#efb484" d="M156 42Q174 19 196 29Q231 44 227 89Q225 108 208 98Q191 88 183 60" />
-  <path fill="#ffcf9e" stroke="none" d="M165 37Q194 16 215 59Q203 46 187 46L193 52Z" />
-  <path fill="none" stroke="#ba705d" stroke-width="3" d="M201 80q6 10 14 12" />
-  <path fill="none" stroke="#e6a5aa" stroke-width="3.5" d="M80 55Q88 60 102 50L99 61Q116 61 126 46M135 51l7 6" />
-  <g stroke="none" fill="#ffb4b7"><ellipse cx="50" cy="122" rx="20" ry="8" /><ellipse cx="175" cy="122" rx="20" ry="8" /></g>
-  <path fill="none" stroke="#f07c91" stroke-width="3" d="M39 125l4-6m4 7 4-6m4 6 4-6m105 5 4-6m4 7 4-6m4 6 4-6" />
-  <g id="open"><use xlink:href="#eye" x="76" y="99" /><use xlink:href="#eye" x="149" y="99" /></g>
+  <path d="M50 98C48 58 78 34 114 34C152 34 176 58 176 96C168 84 160 78 150 74C154 84 154 90 150 98C144 82 134 74 122 70C126 82 124 92 117 102C112 86 104 76 94 72C96 82 92 90 83 94C80 84 72 78 62 78C64 86 60 92 50 98Z" />
+  <path fill="none" stroke="#d8bc98" stroke-width="2.5" d="M80 62Q92 54 106 52M128 54q16 4 24 14M118 56q4 10 2 22" />
+  <path fill="none" stroke="#5a3a2e" stroke-width="3" d="M70 92q10-5 22-3M132 89q12-2 22 3" />
+  <g id="open"><use xlink:href="#eye" x="84" y="107" /><use xlink:href="#eye" transform="translate(140 107) scale(-1 1)" /></g>
   <g id="glasses">
-   <path fill="none" d="M26 88l14 6m145 0 14-6M104 100q8-7 17 0" />
-   <use xlink:href="#lens" x="72" y="98" /><use xlink:href="#lens" x="153" y="98" />
+   <path fill="none" stroke-width="3.5" d="M63 103l-15-5m128 5 15-5M105 104q7-5 14 0" />
+   <use xlink:href="#lens" x="84" y="106" /><use xlink:href="#lens" x="140" y="106" />
   </g>
   <g id="muzzle">
-   <path stroke="#b67268" stroke-width="3" fill="#fffef5" d="M76 135C75 119 91 117 97 112Q112 103 129 112C136 117 151 119 150 135C148 151 129 154 113 154C97 154 78 151 76 135Z" />
-   <path fill="#ffd7ba" stroke="none" d="M79 139Q90 150 113 146Q134 150 147 139Q141 153 113 152Q85 153 79 139" />
-   <path stroke="none" fill="#201725" d="M97 116C97 109 129 109 129 116C129 124 118 130 113 130S97 124 97 116Z" />
-   <path fill="none" stroke="white" stroke-width="3" d="M103 116l6-1" />
+   <path fill="none" stroke="#c9a684" stroke-width="2.5" d="M102 121q10-4 20 0" />
+   <path stroke-width="2.5" fill="#3b2626" d="M104 126Q112 121 120 126Q120 133 112 137Q104 133 104 126Z" />
+   <path fill="none" stroke="white" stroke-width="2.5" d="M108 126l4-1" />
   </g>
-  <g id="smile" stroke-width="4">
-   <path fill="white" stroke-width="3" d="M121 139l6 9 5-12Z" />
-   <path fill="none" d="M113 127v7M91 133Q100 148 113 134Q126 148 135 133" />
+  <g id="smile" stroke-width="3">
+   <path fill="white" stroke-width="2" d="M116 145l2 5 3-6Z" />
+   <path fill="none" d="M112 137v5M100 141Q105 149 112 142Q119 149 124 141" />
   </g>
-  <use xlink:href="#star" x="167" y="50" transform="rotate(14 167 50)" />
- </g>
+  </g>
  </g>
 </svg>

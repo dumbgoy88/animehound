@@ -52,10 +52,10 @@ def sticker(mood, layers):
     if mood == "searching":
         parts["wave"].set("transform", "translate(11 -30) rotate(20 32 156)")
     if mood == "backlog":
-        parts["glasses"].set("transform", "translate(0 12)")
-        parts["smug"].set("transform", "translate(0 -10)")
+        parts["glasses"].set("transform", "translate(0 7)")
+        parts["smug"].set("transform", "translate(0 4)")
     if mood == "error":
-        parts["ears"].set("transform", "translate(-6 30) scale(1.05 .65)")
+        parts["ears"].set("transform", "translate(0 8)")
     if mood == "match":
         parts["tail"].set("transform", "rotate(-12 172 194)")
     if mood == "icon":
