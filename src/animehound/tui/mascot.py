@@ -21,6 +21,7 @@ LINES = {
     "idle": "I've been guarding your collection.",
     "sleep": "Just resting my eyes…",
     "night": "Just one more episode…",
+    "offline": "I couldn't reach every folder on the last scan.",
     "scanning": "Sniffing through the stacks…",
     "searching": "Where did I put my glasses?",
     "match": "Look what I dug up!",
@@ -52,7 +53,7 @@ def sprite(pose: str) -> Text:
 
 class Megawan(Widget, can_focus=False):
     mood = "default"
-    _last_line = ""
+    last_line = ""
     _spoke = float("-inf")
     _nap = None
     _blink_timer = None
@@ -154,8 +155,8 @@ class Megawan(Widget, can_focus=False):
             line = f"New arrivals on my desk — {facts['new']}!"
         line = line or LINES.get(mood)
         bubble = self.screen.query_one("#speech", Static)
-        if line and line != self._last_line and monotonic() - self._spoke >= 12:
-            self._last_line = line
+        if line and line != self.last_line and monotonic() - self._spoke >= 12:
+            self.last_line = line
             self._spoke = monotonic()
             bubble.update(Text.assemble((" Megawan  ", f"bold {PINK}"), line))
         else:

@@ -88,3 +88,49 @@ async def test_live_mascot_settings(visible):
         tui.toggle_setting("show_mascot")
         await pilot.pause()
         assert dog.display and speech.display and desk.size.height == height
+
+
+async def test_home_context(monkeypatch, tmp_path):
+    import shutil
+    from types import SimpleNamespace
+
+    from fixtures.catalog import fixture_catalog
+
+    from animehound.catalog.importer import import_offline_db
+    from animehound.core import App
+    from animehound.tui import app
+    from animehound.tui.mascot import Megawan
+
+    core = App()
+    core.settings.auto_scan_hours = core.settings.quick_scan_seconds = 0
+    import_offline_db(core.db, fixture_catalog())
+    core.db.execute("INSERT INTO user_anime(anime_id, status) SELECT id, 'plan_to_watch' FROM anime LIMIT 27")
+    core.scanner().add_root(str(tmp_path))
+    clock = SimpleNamespace(tm_hour=12)
+    monkeypatch.setattr(app, "time", SimpleNamespace(localtime=lambda: clock))
+    usage = SimpleNamespace(total=100 * 2**30, free=5 * 2**30)
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: usage)
+    tui = app.AnimeHoundTUI(core)
+    async with tui.run_test() as pilot:
+        await pilot.pause()
+        dog = tui.query_one(Megawan)
+        home = tui.query_one(app.Dashboard)
+        assert dog.mood == "backlog" and "27 titles" in dog.last_line
+        for hour, expected in [(23, "night"), (4, "night"), (5, "backlog")]:
+            clock.tm_hour = hour
+            home.refresh_stats(core)
+            await pilot.pause()
+            assert dog.mood == expected
+        usage.free = int(1.25 * 2**30)
+        dog._spoke -= 13
+        home.refresh_stats(core)
+        await pilot.pause()
+        assert dog.mood == "error" and "1.25 GiB" in dog.last_line
+
+        def unavailable(path):
+            raise FileNotFoundError(path)
+
+        monkeypatch.setattr(shutil, "disk_usage", unavailable)
+        home.refresh_stats(core)
+        await pilot.pause()
+        assert dog.mood == "offline"

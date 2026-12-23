@@ -918,7 +918,54 @@ class Dashboard(VerticalScroll):
         self._wake()
 
     def on_show(self):
+        # Background pane reloads set the application subtitle even on Home.
+        self.screen.sub_title = ""
         self._wake()
+
+    def on_hide(self):
+        self.screen.sub_title = None
+
+    @staticmethod
+    def _storage_mood(paths):
+        import shutil
+
+        low = []
+        for path in paths:
+            try:
+                usage = shutil.disk_usage(path)
+            except OSError:
+                return "offline", "I can't reach one of your folders."
+            if usage.free * 20 < usage.total:
+                low.append(usage.free)
+        if low:
+            return "error", f"Only {min(low) / 2**30:.2f} GiB free on a library drive…"
+        return None
+
+    @work(exclusive=True, group="home-mood")
+    async def _home_mood(self, paths, offline, planned, empty):
+        import asyncio
+
+        dog = self.query_one(Megawan)
+        previous = dog.mood
+        if offline:
+            reaction = ("offline", None)
+        else:
+            # A sleeping or disconnected drive can take time to answer.
+            reaction = await asyncio.to_thread(self._storage_mood, paths) if paths else None
+        if previous != dog.mood:
+            return  # An action finished while the drives were waking up.
+        if reaction:
+            mood, line = reaction
+        elif time.localtime().tm_hour in (23, 0, 1, 2, 3, 4):
+            mood, line = "night", None
+        elif planned >= 25:
+            mood, line = "backlog", f"{planned:,} titles on your plan-to-watch shelf… Pick one?"
+        elif previous in ("default", "night", "backlog", "error", "offline", "empty"):
+            mood, line = ("empty" if empty else "default"), None
+        else:
+            return  # Keep the scan result or other explicit reaction.
+        if mood != previous or not dog.last_line or (line and line != dog.last_line):
+            self.app.megawan(mood, line)
 
     def refresh_stats(self, core: Core) -> None:
         from rich.table import Table
@@ -937,7 +984,9 @@ class Dashboard(VerticalScroll):
                     f"{recent.get('releases_seen', 0):,} releases · "
                     f"[{MINT}]{recent.get('releases_new', 0):,} new[/] · "
                     f"{recent.get('releases_changed', 0):,} changed · {recent.get('releases_missing', 0):,} gone")
-            self.app.megawan("empty" if not s["library_anime"] else "default")
+        if core.settings.show_mascot:
+            planned = core.db.scalar("SELECT count(*) FROM user_anime WHERE status='plan_to_watch'")
+            self._home_mood([r["path"] for r in roots if r["enabled"]], offline, planned, not s["library_anime"])
         for name, label, count, color in (
             ("library", "Library", s["library_anime"], MINT),
             ("review", "Needs review", s["review_pending"], PEACH),
@@ -956,9 +1005,11 @@ class Dashboard(VerticalScroll):
         paths = "  ·  ".join(f"{_e(r['path'])} ({r['kind']})" for r in roots)
         self.query_one("#roots", Static).update(f"[b {LAV}]Roots[/]  ·  " + (paths or "[yellow]none — run animehound setup[/]"))
         self.query_one("#quick").display = not s["library_anime"] or not scan
-        self.query_one("#last-scan", Static).update(_last_scan_line(core))
+        # Keep the space with the key so SVG exports retain it across style runs.
+        scan_line = _last_scan_line(core).replace("[/b] ", " [/b]")
+        self.query_one("#last-scan", Static).update(scan_line)
         watch = self.query_one("#watch", Static)
-        watch.border_title = " Continue watching "
+        watch.border_title = f" Continue watching   [{MUTED}]Library · P to play next[/] "
         cw = continue_watching(core.db, 6)
         watch.display = bool(cw)
         if cw:
@@ -976,7 +1027,6 @@ class Dashboard(VerticalScroll):
                     progress = Text.assemble(("━" * done, MINT), ("─" * (12 - done), "#746793"))
                 table.add_row(Text.assemble(("▶  ", MINT), c["title"]), Text(episode, style=PEACH), progress,
                               f"{c['seen']} / {c['episodes'] or '?'} watched")
-            watch.border_subtitle = " Library  ·  P to play next "
             watch.update(table)
 
 
