@@ -13,7 +13,7 @@
 | Collection management | Ratings, favorites, watch status, tag management, smart collections, release counts that exclude organized library copies, missing-episode and franchise reports, duplicate comparisons, exports, explicit media probing, and playback. |
 | Automation and portability | Optional watcher and daily scan units, enabled-rule organization, watch-list interchange, and backup archives excluding secrets. |
 
-The default suite passes 134 tests. [Benchmark usage and reference results](TESTING.md#benchmark)
+The default suite passes 237 tests. [Benchmark usage and reference results](TESTING.md#benchmark)
 
 ## Known limitations
 
