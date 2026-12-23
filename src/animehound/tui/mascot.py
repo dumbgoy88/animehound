@@ -38,17 +38,17 @@ COLORS = {".": PANEL, "k": "#4b3051", "w": FUR, "p": "#ff98aa", "s": "#ffda78",
 SPRITE = (
     "...ww............ww....",
     "...wpww..ww.ww.wwpw....",
-    "...wppwwwwwwwwwwppw....",
-    "...wppwwwwwwwwswwww....",
-    "...wwwkkkwwwwskkkww....",
+    "...wppwwwwwwwwswppw....",
+    "...wppwwwwwwwssswww....",
+    "...wwkkkkkwwwkkkkkw....",
     "..wwkwwwwwkwkwwwwwkw...",
     "..wkkwwkkwkkkwwkkwkk...",
     "..wwkwwrkwkwkwwrkwkw...",
     ".wwwkwwwwwkwkwwwwwkww..",
-    "..wppwkkkwwkwwkkkwppw..",
-    ".wwppwwwwkwkwkwwwwppww.",
-    "...wwwwwwwkwkwwwwwww..w",
-    ".....wwwwwwwwwwwww...ww",
+    "..wppkkkkkwkwkkkkkppw..",
+    ".wwppwwwwwwwwwwwwwppww.",
+    "...wwwwwwkwkwkwwwwww..w",
+    ".....wwwwwkwkwwwww...ww",
     "....lllpwwwwwwwplll.www",
     "...llllmlppspplmllllwpw",
     "...llmmmlllslllmmmllwp.",
@@ -104,18 +104,26 @@ class Megawan(Widget, can_focus=False):
         yield self.face
 
     def on_mount(self):
+        if self.portrait is not None:
+            self.app.screen_change_signal.subscribe(self, self._resume)
         if not self.app.core.settings.reduced_motion:
             self.set_interval(9, self._blink)
             self.wake()
 
+    def _resume(self, screen):
+        # A modal may have saved a blink frame, or a scan may have finished behind it.
+        if screen is self.screen:
+            self._paint(self.mood)
+
     def wake(self):
         if self.app.core.settings.reduced_motion:
+            return
+        if self.mood == "sleep":
+            self.react("default")
             return
         if self._nap:
             self._nap.stop()
         self._nap = self.set_timer(600, lambda: self.react("sleep"))
-        if self.mood == "sleep":
-            self.react("default")
 
     def _blink(self):
         if self.mood == "default" and self.is_on_screen and not isinstance(self.app.screen, ModalScreen):
@@ -125,8 +133,9 @@ class Megawan(Widget, can_focus=False):
     def _paint(self, mood):
         pose = ALIASES.get(mood, mood)
         if self.portrait is not None:
-            if not isinstance(self.app.screen, ModalScreen):
-                self.portrait.image = ART / f"{pose}.png"
+            image = ART / f"{pose}.png"
+            if not isinstance(self.app.screen, ModalScreen) and self.portrait.image != image:
+                self.portrait.image = image
         elif self.text_only:
             eyes = {"sleep": "-ω-", "blink": "-ω-", "match": "^ω^", "error": "ó_ò",
                     "favorite": "♥ω♥", "no_results": "o_o"}.get(pose, "oωo")

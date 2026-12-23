@@ -38,8 +38,10 @@ async def test_home_reactions(mode, monkeypatch):
             assert messages and dog.portrait.image.name == "sleep.png"
             await pilot.press("?")
             assert dog.portrait.image is None
+            dog.react("favorite")
+            assert dog.portrait.image is None
             await pilot.press("escape")
-            assert dog.portrait.image.name == "sleep.png"
+            assert dog.portrait.image.name == "favorite.png"
         elif mode == "text":
             assert dog._nap is None and dog.text_only
         elif mode == "pixels":

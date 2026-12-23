@@ -933,10 +933,10 @@ class Dashboard(VerticalScroll):
             self._welcomed = True
             if recent:
                 self.app.log_line(
-                    f"[b {SKY}]Last completed scan[/]   {recent.get('files_seen', 0):,} files  ·  "
-                    f"{recent.get('releases_seen', 0):,} releases  ·  "
-                    f"[{MINT}]{recent.get('releases_new', 0):,} new[/]  ·  "
-                    f"{recent.get('releases_changed', 0):,} changed  ·  {recent.get('releases_missing', 0):,} gone")
+                    f"[b {SKY}]Last scan[/] · {recent.get('files_seen', 0):,} files · "
+                    f"{recent.get('releases_seen', 0):,} releases · "
+                    f"[{MINT}]{recent.get('releases_new', 0):,} new[/] · "
+                    f"{recent.get('releases_changed', 0):,} changed · {recent.get('releases_missing', 0):,} gone")
             self.app.megawan("empty" if not s["library_anime"] else "default")
         for name, label, count, color in (
             ("library", "Library", s["library_anime"], MINT),
@@ -972,7 +972,7 @@ class Dashboard(VerticalScroll):
                 episode = f"Episode {ep:g}" if isinstance(ep, (int, float)) else "Next file"
                 progress = Text()
                 if c["episodes"]:
-                    done = min(12, round(12 * c["seen"] / c["episodes"]))
+                    done = min(12, max(1, round(12 * c["seen"] / c["episodes"])))
                     progress = Text.assemble(("━" * done, MINT), ("─" * (12 - done), "#746793"))
                 table.add_row(Text.assemble(("▶  ", MINT), c["title"]), Text(episode, style=PEACH), progress,
                               f"{c['seen']} / {c['episodes'] or '?'} watched")
