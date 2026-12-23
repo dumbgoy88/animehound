@@ -17,41 +17,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLab
 from ..core import App as Core
 from ..db import Database
 
-PINK, MINT, LAV, PEACH, SKY = "#f4a7c3", "#a8e6cf", "#c3b1e1", "#ffd3b6", "#a7c7f4"
-BG, BG2, BG3, FG, MUTED = "#1b1b24", "#23232f", "#2c2c3b", "#e8e6f0", "#8a8aa0"
-
-
-def stylesheet(accent: str = PINK) -> str:
-    return f"""
-    QWidget {{ background: {BG}; color: {FG}; font-size: 10.5pt; }}
-    QMainWindow::separator {{ background: {BG3}; width: 1px; }}
-    QListWidget#nav {{ background: {BG2}; border: none; padding: 6px; outline: none; }}
-    QListWidget#nav::item {{ padding: 7px 10px; border-radius: 8px; margin: 1px 0; }}
-    QListWidget#nav::item:selected {{ background: {BG3}; color: {accent}; }}
-    QListWidget#nav::item:hover {{ background: #2a2a38; }}
-    QTableView, QTreeWidget, QListView, QTextBrowser, QPlainTextEdit {{ background: {BG2}; border: 1px solid {BG3};
-        border-radius: 8px; gridline-color: {BG3}; selection-background-color: #4a3a60; alternate-background-color: #20202b; }}
-    QHeaderView::section {{ background: {BG3}; color: {MUTED}; border: none; padding: 4px 6px; }}
-    QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{ background: {BG2}; border: 1px solid {BG3}; border-radius: 6px;
-        padding: 4px 8px; }}
-    QLineEdit:focus, QComboBox:focus {{ border-color: {accent}; }}
-    QPushButton, QToolButton {{ background: {BG3}; border: 1px solid #3a3a4c; border-radius: 7px; padding: 5px 12px; }}
-    QPushButton:hover, QToolButton:hover {{ border-color: {accent}; }}
-    QPushButton#primary {{ background: {accent}; color: #1b1b24; font-weight: bold; border: none; }}
-    QPushButton#danger {{ background: #e57373; color: #1b1b24; font-weight: bold; border: none; }}
-    QLabel#h1 {{ font-size: 17pt; font-weight: bold; color: {accent}; }}
-    QLabel#muted {{ color: {MUTED}; }}
-    QLabel#card {{ background: {BG2}; border: 1px solid {BG3}; border-radius: 10px; padding: 12px; }}
-    QProgressBar {{ background: {BG2}; border: 1px solid {BG3}; border-radius: 6px; text-align: center; }}
-    QProgressBar::chunk {{ background: {accent}; border-radius: 6px; }}
-    QTabBar::tab {{ background: {BG2}; padding: 6px 14px; border-top-left-radius: 8px; border-top-right-radius: 8px; }}
-    QTabBar::tab:selected {{ background: {BG3}; color: {accent}; }}
-    QSplitter::handle {{ background: {BG3}; }}
-    QScrollBar:vertical {{ background: {BG}; width: 10px; }} QScrollBar::handle:vertical {{ background: #3a3a4c; border-radius: 5px; min-height: 30px; }}
-    QStatusBar {{ background: {BG2}; color: {MUTED}; }}
-    QMenu {{ background: {BG2}; border: 1px solid {BG3}; }} QMenu::item:selected {{ background: {BG3}; }}
-    QCheckBox::indicator:checked {{ background: {accent}; border-radius: 3px; }}
-    """
+from .theme import BG, BG2, BG3, FG, LAV, MINT, MUTED, PEACH, PINK, SKY, stylesheet
 
 
 def pop_label(pct) -> str:

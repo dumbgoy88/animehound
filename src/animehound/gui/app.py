@@ -5,47 +5,15 @@ from __future__ import annotations
 import sys
 
 from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPixmap
+from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
-                               QMessageBox, QStackedWidget, QWidget)
+                               QStackedWidget, QVBoxLayout, QWidget)
 
 from ..core import App as Core, setup_logging
-from .common import BG2, LAV, PINK, Artwork, button, run_bg, stylesheet
+from .common import LAV, PINK, Artwork, button, run_bg, stylesheet
 from .downloads import DownloadsDialog
-
-# 16x16 pixel-art shiba (palette indices) -- the optional mascot.
-_MASCOT = [
-    "................",
-    "..o..........o..",
-    ".ooo........ooo.",
-    ".oWoo......ooWo.",
-    ".ooooooooooooooo",
-    ".oooooooooooooo.",
-    ".ooWWWooooWWWoo.",
-    ".ooWkWooooWkWoo.",
-    ".oooWWWWWWWWooo.",
-    "..ooWWWkkWWWoo..",
-    "..ooWWWWWWWWoo..",
-    "...ooWWppWWoo...",
-    "....ooWWWWoo....",
-    ".....oooooo.....",
-    "................",
-    "................",
-]
-_PAL = {"o": "#e8a25c", "W": "#fff4e6", "k": "#2b2233", "p": "#f4a7c3"}
-
-
-def mascot_pixmap(size: int = 64) -> QPixmap:
-    pm = QPixmap(16, 16)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    for y, row in enumerate(_MASCOT):
-        for x, ch in enumerate(row):
-            if ch in _PAL:
-                p.setPen(QColor(_PAL[ch]))
-                p.drawPoint(x, y)
-    p.end()
-    return pm.scaled(size, size, Qt.KeepAspectRatio, Qt.FastTransformation)
+from .mascot import Companion, mascot_pixmap
+from .theme import nav_icon
 
 
 class MainWindow(QMainWindow):
@@ -58,15 +26,15 @@ class MainWindow(QMainWindow):
         self.art = Artwork(core.paths.artwork_cache, enabled=getattr(core.settings, "fetch_artwork", True))
         from . import pages, pages_extra
         self.page_classes = [
-            ("🏠", "Dashboard", pages.DashboardPage), ("📚", "Library", pages.LibraryPage),
-            ("📥", "Incoming media", pages_extra.IncomingPage), ("🔎", "Scan & review", pages.ReviewPage),
-            ("🗂", "File organization", pages.OrganizePage), ("🧬", "Duplicates & releases", pages_extra.DuplicatesPage),
-            ("🧩", "Completeness", pages_extra.CompletenessPage), ("🏷", "Tag manager", pages_extra.TagManagerPage),
-            ("💞", "Taste profiles", pages_extra.ProfilesPage), ("✨", "Recommendations", pages.RecommendPage),
-            ("🎲", "Discovery tools", pages_extra.DiscoveryPage), ("🔖", "Watchlist", pages_extra.WatchlistPage),
-            ("🚫", "Rejected", pages_extra.RejectedPage), ("🧲", "Torrent clients", pages_extra.TorrentPage),
-            ("🌐", "Providers", pages_extra.ProvidersPage), ("📜", "Operation history", pages_extra.HistoryPage),
-            ("⚙", "Settings", pages_extra.SettingsPage),
+            ("home", "Dashboard", pages.DashboardPage), ("books", "Library", pages.LibraryPage),
+            ("inbox", "Incoming media", pages_extra.IncomingPage), ("search", "Scan & review", pages.ReviewPage),
+            ("folder", "File organization", pages.OrganizePage), ("copy", "Duplicates & releases", pages_extra.DuplicatesPage),
+            ("check", "Completeness", pages_extra.CompletenessPage), ("tag", "Tag manager", pages_extra.TagManagerPage),
+            ("heart", "Taste profiles", pages_extra.ProfilesPage), ("stars", "Recommendations", pages.RecommendPage),
+            ("dice", "Discovery tools", pages_extra.DiscoveryPage), ("bookmark", "Watchlist", pages_extra.WatchlistPage),
+            ("reject", "Rejected", pages_extra.RejectedPage), ("magnet", "Torrent clients", pages_extra.TorrentPage),
+            ("web", "Providers", pages_extra.ProvidersPage), ("clock", "Operation history", pages_extra.HistoryPage),
+            ("settings", "Settings", pages_extra.SettingsPage),
         ]
         central = QWidget()
         lay = QHBoxLayout(central)
@@ -74,18 +42,26 @@ class MainWindow(QMainWindow):
         lay.setSpacing(0)
         self.nav = QListWidget()
         self.nav.setObjectName("nav")
-        self.nav.setFixedWidth(230)
+        self.nav.setIconSize(QSize(20, 20))
+        rail = QWidget(objectName="rail")
+        rail.setFixedWidth(238)
+        sidebar = QVBoxLayout(rail)
+        sidebar.setContentsMargins(0, 0, 0, 0)
+        sidebar.setSpacing(0)
+        self.companion = Companion(core)
+        sidebar.addWidget(self.companion)
+        sidebar.addWidget(self.nav, 1)
         self.stack = QStackedWidget()
         self.pages: list = []
         for i, (icon, name, cls) in enumerate(self.page_classes):
-            it = QListWidgetItem(f"{icon}  {name}")
+            it = QListWidgetItem(nav_icon(icon), "  " + name)
             if i < 9:
                 it.setToolTip(f"Ctrl+{i + 1}")
             self.nav.addItem(it)
             self.pages.append(None)
             self.stack.addWidget(QWidget())
         self.nav.currentRowChanged.connect(self.show_page)
-        lay.addWidget(self.nav)
+        lay.addWidget(rail)
         inner = QWidget()
         il = QHBoxLayout(inner)
         il.setContentsMargins(14, 10, 14, 6)
@@ -102,11 +78,6 @@ class MainWindow(QMainWindow):
         downloads.triggered.connect(self.open_downloads)
         self.addAction(downloads)
         self.statusBar().addPermanentWidget(button("Downloads", self.open_downloads, tip="Downloads (Ctrl+D)"))
-        if core.settings.show_mascot:
-            m = QLabel()
-            m.setPixmap(mascot_pixmap(22))
-            m.setToolTip("woof")
-            self.statusBar().addPermanentWidget(m)
         self.statusBar().showMessage("Ready")
         self.nav.setCurrentRow(0)
         QTimer.singleShot(200, self.first_run_check)
@@ -165,6 +136,7 @@ class MainWindow(QMainWindow):
     def show_page(self, i: int) -> None:
         if i < 0:
             return
+        self.companion.visit(self.page_classes[i][2].__name__)
         p = self.page(i)
         self.stack.setCurrentIndex(i)
         if hasattr(p, "activate"):

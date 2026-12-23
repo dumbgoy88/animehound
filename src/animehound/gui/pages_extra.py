@@ -1260,7 +1260,10 @@ class SettingsPage(Page):
         form.addRow("AI API key", self.ai_key)
         form.addRow("External links (one name=URL per line)", self.links)
         form.addRow("Accent color", self.accent)
-        form.addRow("Show mascot at launch", self.mascot)
+        self.dialogue, self.reduced_motion = QCheckBox(), QCheckBox()
+        form.addRow("Show Megawan", self.mascot)
+        form.addRow("Mascot dialogue", self.dialogue)
+        form.addRow("Reduce mascot motion", self.reduced_motion)
         form.addRow("Fetch artwork", self.artwork)
         _toolbar(body, ("Add automation rule…", self.add_rule), ("Remove selected rules…", self.remove_rules))
         self.rules = _table(body, [
@@ -1302,6 +1305,8 @@ class SettingsPage(Page):
         self.links.setPlainText("\n".join(f"{key}={val}" for key, val in settings.external_links.items()))
         self.accent.setText(settings.gui_theme_accent)
         self.mascot.setChecked(settings.show_mascot)
+        self.dialogue.setChecked(settings.mascot_dialogue)
+        self.reduced_motion.setChecked(settings.reduced_motion)
         self.artwork.setChecked(settings.fetch_artwork)
         self.rules.src.set_rows([dict(rule.model_dump(), id=i) for i, rule in enumerate(settings.automation_rules)])
         self.reload_roots()
@@ -1356,12 +1361,15 @@ class SettingsPage(Page):
             settings.external_links = links
             settings.gui_theme_accent = color.name()
             settings.show_mascot = self.mascot.isChecked()
+            settings.mascot_dialogue = self.dialogue.isChecked()
+            settings.reduced_motion = self.reduced_motion.isChecked()
             settings.fetch_artwork = self.artwork.isChecked()
             self.core.save_settings()
         except (ValueError, OSError) as exc:
             self.core._settings = original
             QMessageBox.warning(self, "Save settings", str(exc))
             return
+        self.win.companion.configure()
         self.win.art.enabled = settings.fetch_artwork
         QApplication.instance().setStyleSheet(stylesheet(settings.gui_theme_accent))
         self.ai_key.clear()
