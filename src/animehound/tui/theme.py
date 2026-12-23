@@ -19,7 +19,8 @@ FooterKey .footer-key--description {{ color: {INK}; }}
 Tabs, Tab {{ background: {PANEL}; color: {MUTED}; }}
 Tab:hover {{ background: {RAISED}; color: {INK}; }}
 Tab.-active {{ background: {RAISED}; color: {PINK}; text-style: bold; }}
-Tabs Underline {{ color: {PINK}; background: {EDGE}; }}
+Tabs Underline {{ background: {BG}; }}
+Tabs Underline > .underline--bar {{ color: {PINK}; background: {EDGE}; }}
 DataTable {{ height: 1fr; background: {BG}; color: {INK}; }}
 DataTable > .datatable--header {{ background: {RAISED}; color: {LAV}; text-style: bold; }}
 DataTable > .datatable--even-row {{ background: {PANEL}; }}
@@ -53,4 +54,23 @@ Button.-default {{ background: {RAISED}; color: {INK}; }}
 Button.-primary {{ background: {PINK}; color: {BG}; }}
 Button:focus {{ text-style: bold underline; }}
 Button:hover {{ tint: {LAV} 12%; }}
+
+Dashboard {{ padding: 0 1; }}
+#desk {{ height: auto; background: {PANEL}; padding: 0 1; align-vertical: middle; }}
+Megawan {{ width: 23; height: 9; margin-right: 2; }}
+Megawan .cover {{ width: 18; height: 100%; margin: 0; }}
+Megawan.emote {{ width: 9; height: 1; }}
+#summary {{ height: auto; width: 1fr; }}
+#speech {{ border: round {EDGE}; color: {INK}; background: {RAISED}; }}
+#stickers {{ height: 3; }}
+.sticker {{ width: 1fr; border: round {EDGE}; text-align: center; border-title-align: center; }}
+#stats {{ height: auto; padding: 0 1; }}
+#roots, #last-scan, #quick {{ padding: 0 1; }}
+#watch {{ border: round {LAV}; border-title-color: {PINK}; border-title-style: bold;
+    border-subtitle-color: {MUTED}; padding: 0 1; }}
+#log {{ height: 1fr; min-height: 4; border: round {EDGE}; border-title-color: {SKY};
+    background: {PANEL}; color: {INK}; padding: 0 1; }}
+Dashboard.narrow #stickers {{ layout: grid; grid-size: 2 2; height: 6; }}
+Dashboard.compact #desk {{ layout: vertical; align-horizontal: center; }}
+Dashboard.compact #summary {{ width: 100%; }}
 """

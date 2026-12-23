@@ -25,6 +25,8 @@ from textual.widgets import (Button, DataTable, Footer, Header, Input, Label, Ma
                              Select, Static, TabbedContent, TabPane)
 
 from ..core import App as Core
+from .mascot import Megawan
+from .theme import CSS, LAV, MINT, MUTED, PEACH, PINK, RATING_COLORS, SKY
 
 CoverImage = None
 _log = logging.getLogger("animehound.tui")
@@ -38,9 +40,6 @@ if os.environ.get("ANIMEHOUND_TUI_TEXT_ONLY") != "1":
     except Exception:  # pragma: no cover - optional dependency
         CoverImage = None
 
-from .theme import CSS, LAV, MINT, PEACH, PINK, RATING_COLORS
-
-MASCOT = "  ∩＿∩\n (･ω･ ) woof\n ┃  ┃🦴"
 # moods App.megawan() may send; the mascot widget maps each to an expression
 MASCOT_MOODS = ("default", "idle", "sleep", "scanning", "searching", "match", "rare", "no_results", "duplicate",
                 "error", "offline", "empty", "recommend", "backlog", "organized", "favorite", "loading", "night")
@@ -663,7 +662,11 @@ class DownloadsScreen(ModalScreen):
 
 
 class HelpScreen(ModalScreen):
-    BINDINGS = [("escape,question_mark,q", "app.pop_screen", "Close")]
+    BINDINGS = [("escape,question_mark,q", "close", "Close")]
+
+    def action_close(self):
+        # Dismiss so the cover restoration callback also runs for Help.
+        self.dismiss(None)
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(classes="modal"):
@@ -875,34 +878,106 @@ def _last_scan_line(core: Core) -> str:
 
 
 class Dashboard(VerticalScroll):
+    _welcomed = False
+
     def compose(self) -> ComposeResult:
-        yield Static(MASCOT, id="mascot")
-        yield Static("", id="stats")
-        yield Static("[b]Quick start[/b]\n"
-                     "  [b]S[/b] scan all roots   [b]C[/b] update catalog   [b]2[/b] library   [b]3[/b] review   "
-                     "[b]4[/b] organize   [b]5[/b] discover\n"
-                     "  Add roots / settings with the CLI: [i]animehound setup[/i]", classes="muted")
+        settings = self.app.core.settings
+        with Horizontal(id="desk"):
+            if settings.show_mascot:
+                yield Megawan(CoverImage)
+            with Vertical(id="summary"):
+                if settings.show_mascot and settings.mascot_dialogue:
+                    yield Static(id="speech")
+                with Horizontal(id="stickers"):
+                    for name in ("library", "review", "plans", "offline"):
+                        yield Static(id=f"count-{name}", classes="sticker")
+                yield Static(id="stats", classes="muted")
+        yield Static(id="roots", classes="muted")
+        yield Static("[b]Quick start[/b]   [b]S[/b] scan roots   [b]C[/b] update catalog   "
+                     "[b]2[/b] library   [b]3[/b] review   [b]4[/b] organize   [b]5[/b] discover\n"
+                     "Add roots and settings with [i]animehound setup[/i]", id="quick")
+        yield Static(id="watch")
+        yield Static(id="last-scan", classes="muted")
         yield RichLog(id="log", markup=True, wrap=True, max_lines=500)
 
+    def on_mount(self):
+        self.query_one("#log").border_title = " Activity log "
+
+    def on_resize(self, event):
+        self.set_class(event.size.width < 98, "narrow")
+        self.set_class(event.size.width < 70, "compact")
+
+    def _wake(self):
+        for dog in self.query(Megawan):
+            dog.wake()
+
+    def on_key(self):
+        self._wake()
+
+    def on_mouse_down(self):
+        self._wake()
+
+    def on_show(self):
+        self._wake()
+
     def refresh_stats(self, core: Core) -> None:
+        from rich.table import Table
+        from ..library.media import continue_watching
+
         s = core.library.stats()
         roots = core.scanner().roots()
-        lines = [f"[b {PINK}]AnimeHound[/] — catalog {s['catalog']:,} anime · "
-                 f"{s['library_anime']} in your library · {s['rated']} rated",
-                 f"releases: {s['releases']} " + " ".join(f"{k}={v}" for k, v in sorted(s['by_class'].items())),
-                 f"needs review: [b]{s['review_pending']}[/b] · unavailable: {s['unavailable']} · "
-                 f"pending plans: {s['plans_pending']}",
-                 "roots: " + (", ".join(f"{_e(r['path'])} ({r['kind']})" for r in roots) or "[yellow]none — run animehound setup[/]"),
-                 _last_scan_line(core)]
-        from ..library.media import continue_watching
+        scan = core.db.scalar("SELECT stats FROM scans WHERE status='completed' ORDER BY finished_at DESC LIMIT 1")
+        recent = json.loads(scan or "{}") or {}
+        offline = len(recent.get("roots_unavailable", []))
+        if not self._welcomed:
+            self._welcomed = True
+            if recent:
+                self.app.log_line(
+                    f"[b {SKY}]Last completed scan[/]   {recent.get('files_seen', 0):,} files  ·  "
+                    f"{recent.get('releases_seen', 0):,} releases  ·  "
+                    f"[{MINT}]{recent.get('releases_new', 0):,} new[/]  ·  "
+                    f"{recent.get('releases_changed', 0):,} changed  ·  {recent.get('releases_missing', 0):,} gone")
+            self.app.megawan("empty" if not s["library_anime"] else "default")
+        for name, label, count, color in (
+            ("library", "Library", s["library_anime"], MINT),
+            ("review", "Needs review", s["review_pending"], PEACH),
+            ("plans", "Pending plans", s["plans_pending"], LAV),
+            ("offline", "Offline roots", offline, PINK),
+        ):
+            tile = self.query_one(f"#count-{name}", Static)
+            accent = color if count or name == "library" else MUTED
+            tile.border_title = label
+            tile.styles.border_title_color = accent
+            tile.update(Text(f"{count:,}", style=f"bold {accent}"))
+        detail = "  ·  ".join(f"{v:,} {k.replace('_', ' ')}" for k, v in sorted(s["by_class"].items()))
+        self.query_one("#stats", Static).update(
+            f"[{SKY}]{s['catalog']:,} catalog titles[/]  ·  {s['rated']:,} rated  ·  "
+            f"{s['releases']:,} releases  ·  {s['unavailable']:,} unavailable" + (f"\n{detail}" if detail else ""))
+        paths = "  ·  ".join(f"{_e(r['path'])} ({r['kind']})" for r in roots)
+        self.query_one("#roots", Static).update(f"[b {LAV}]Roots[/]  ·  " + (paths or "[yellow]none — run animehound setup[/]"))
+        self.query_one("#quick").display = not s["library_anime"] or not scan
+        self.query_one("#last-scan", Static).update(_last_scan_line(core))
+        watch = self.query_one("#watch", Static)
+        watch.border_title = " Continue watching "
         cw = continue_watching(core.db, 6)
+        watch.display = bool(cw)
         if cw:
-            lines.append(f"\n[b {PINK}]Continue watching[/]  [dim](library tab: P plays the next episode)[/dim]")
+            table = Table.grid(expand=True, padding=(0, 1))
+            table.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
+            table.add_column()
+            table.add_column(width=12)
+            table.add_column(justify="right", style=MUTED)
             for c in cw:
                 ep = c["next_episode"]
-                ep_s = f"ep {ep:g}" if isinstance(ep, (int, float)) else "next file"
-                lines.append(f"  ▶ {_e(c['title'])} — {ep_s}  [dim]({c['seen']}/{c['episodes'] or '?'} watched)[/dim]")
-        self.query_one("#stats", Static).update("\n".join(lines))
+                episode = f"Episode {ep:g}" if isinstance(ep, (int, float)) else "Next file"
+                progress = Text()
+                if c["episodes"]:
+                    done = min(12, round(12 * c["seen"] / c["episodes"]))
+                    progress = Text.assemble(("━" * done, MINT), ("─" * (12 - done), "#746793"))
+                table.add_row(Text.assemble(("▶  ", MINT), c["title"]), Text(episode, style=PEACH), progress,
+                              f"{c['seen']} / {c['episodes'] or '?'} watched")
+            watch.border_subtitle = " Library  ·  P to play next "
+            watch.update(table)
 
 
 class LibraryPane(ListPane):
@@ -1866,7 +1941,7 @@ class AnimeHoundTUI(App):
         self.core = core or Core()
 
     def compose(self) -> ComposeResult:
-        yield Header(show_clock=True)
+        yield Header(show_clock=True, icon="✦")
         with TabbedContent(initial="dash"):
             with TabPane("1 Home", id="dash"):
                 yield Dashboard()
