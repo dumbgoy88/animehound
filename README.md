@@ -34,8 +34,12 @@ and recommends what to watch next, explaining why.</p>
 ![Home with Megawan, library counts and watch progress](docs/screenshots/tui-home-120x36-on.png)
 
 Megawan uses a [set of illustrated reactions](docs/screenshots/megawan.png) in Kitty and the
-[desktop sidebar](docs/screenshots/gui-megawan.png). Other terminals get a hand-drawn pixel
-sprite. The desktop Settings page lets you hide Megawan, turn off dialogue or reduce motion.
+[desktop sidebar](docs/screenshots/gui-megawan.png). Other terminals show a close-up
+portrait or `U・ᴥ・U` in text-only mode. Press **Ctrl+P** in the terminal or open
+**Settings** on the desktop to hide Megawan, turn off dialogue or reduce motion.
+
+In the Library, Megawan [stands in for missing covers](docs/screenshots/tui-library-placeholder.png)
+and [offers a hint when a search comes up empty](docs/screenshots/tui-library-empty.png).
 
 Compare [Home without Megawan](docs/screenshots/tui-home-120x36-off.png) or see the wider
 200×50 layout [with](docs/screenshots/tui-home-200x50-on.png) and
