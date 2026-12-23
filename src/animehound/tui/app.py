@@ -1062,9 +1062,14 @@ class LibraryPane(ListPane):
 
     action_reload = reload
 
+    _search_timer = None
+
     @on(Input.Changed, "#lib-search")
     def _search(self) -> None:
-        self.reload()
+        # a listing takes a noticeable fraction of a second on big libraries: wait for a pause in typing
+        if self._search_timer is not None:
+            self._search_timer.stop()
+        self._search_timer = self.set_timer(0.25, self.reload)
 
     @on(Select.Changed)
     def _sel(self) -> None:
