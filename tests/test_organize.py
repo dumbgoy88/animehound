@@ -258,6 +258,7 @@ def test_already_linked_counts_as_done_and_single_apply(db, settings, scanned):
     import fcntl
     src, dest, _ = scanned
     org = Organizer(db, settings)
+    org.lock_wait = 0.2
     pid = org.create_plan(PlanOptions(destination=str(dest)))
     org.approve(pid, safe_only=True)
     first = next(i for i in org.items(pid) if i["status"] == "approved")

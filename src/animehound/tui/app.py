@@ -333,7 +333,7 @@ class EpisodePicker(ModalScreen):
         paths = core.paths
 
         def watched(path):
-            c = Core(paths=paths)
+            c = Core(paths=paths, recover=False)
             mark_watched_by_path(c.db, path)
             c.db.close()
         try:
@@ -1540,8 +1540,14 @@ class OrganizePane(ListPane):
 
     @work(thread=True)
     def run_apply(self) -> None:
+        core, pid = Core(paths=self.app.core.paths, recover=False), self.plan_id   # own connection: UI writes stay separate
+        try:
+            self._apply_with(core, pid)
+        finally:
+            core.db.close()
+
+    def _apply_with(self, core: Core, pid: int) -> None:
         import time as _t
-        core, pid = self.app.core, self.plan_id
         sizes = [r[0] or 0 for r in core.db.query(
             "SELECT size FROM plan_items WHERE plan_id=? AND status='approved' ORDER BY id", (pid,))]
         cum = [0]
@@ -1673,7 +1679,16 @@ class DiscoverPane(ListPane):
 
     @work(thread=True, exclusive=True)
     def _compute(self, p) -> None:
-        res = self.app.core.recommender().run(p)
+        core = Core(paths=self.app.core.paths, recover=False)   # own connection (the UI keeps writing on its own)
+        try:
+            res = core.recommender().run(p)
+        except Exception as e:  # noqa: BLE001 - a failed run must not take the app down
+            _log.exception("recommendation run failed")
+            self.app.call_from_thread(self.app.notify, f"recommendations failed: {e}", severity="error", timeout=10)
+            self.app.call_from_thread(self.app.megawan, "error")
+            return
+        finally:
+            core.db.close()
         self.run_id = res.run_id
         self.app.call_from_thread(self.reload)
         self.app.call_from_thread(self.app.megawan, "recommend", count=len(res.items))
@@ -2067,7 +2082,7 @@ class AnimeHoundTUI(App):
         from ..downloads import Downloads
         core = None
         try:
-            core = Core(paths=self.core.paths)
+            core = Core(paths=self.core.paths, recover=False)
             results = Downloads(core).retry(ids)
         except Exception as e:  # noqa: BLE001
             results, err = [], str(e)
@@ -2098,14 +2113,17 @@ class AnimeHoundTUI(App):
     @work(thread=True, group="quick-scan")
     def _run_quick_scan(self) -> None:
         start = time.time()
+        core = None
         try:
-            core = Core(paths=self.core.paths)
+            core = Core(paths=self.core.paths, recover=False)
             st = core.scanner().quick_scan(self._quick_since)
         except Exception as e:  # noqa: BLE001 - a failed check just waits for the next one
             _log.warning("quick scan failed: %s", e)
             return
         finally:
             self._quick_running = False
+            if core is not None:
+                core.db.close()   # runs every minute: don't leak a connection each time
         self._quick_since = start
         if not (st.releases_new or st.releases_changed):
             return
@@ -2132,7 +2150,7 @@ class AnimeHoundTUI(App):
 
     @work(thread=True, group="scan")
     def _run_scan(self, cancel: threading.Event) -> None:
-        core = Core(paths=self.core.paths)  # own DB connection in this thread
+        core = Core(paths=self.core.paths, recover=False)  # own DB connection in this thread
         last = [0.0]
 
         def progress(i: int, n: int, name: str) -> None:
@@ -2145,10 +2163,12 @@ class AnimeHoundTUI(App):
         try:
             _, st = core.scanner().scan(progress=progress, cancel=cancel)
         except Exception as e:  # noqa: BLE001 - reported, never fatal
+            _log.exception("scan failed")
             self.call_from_thread(self.notify, f"scan failed: {e}", severity="error", timeout=10)
             self.call_from_thread(self.megawan, "error")
             return
         finally:
+            core.db.close()
             self._scan_cancel = None
             self.call_from_thread(setattr, self, "title", self.TITLE)
         if cancel.is_set():
@@ -2176,13 +2196,15 @@ class AnimeHoundTUI(App):
 
     @work(thread=True, exclusive=True, group="bg")
     def action_catalog(self) -> None:
-        core = Core(paths=self.core.paths)
+        core = Core(paths=self.core.paths, recover=False)
         self.call_from_thread(self.log_line, "downloading + importing offline catalog…")
         try:
             st = core.update_catalog()
             self.call_from_thread(self.log_line, f"[green]catalog imported[/]: {st}")
         except Exception as e:
-            self.call_from_thread(self.log_line, f"[red]catalog import failed: {e}[/]")
+            self.call_from_thread(self.log_line, f"[red]catalog import failed: {_e(e)}[/]")
+        finally:
+            core.db.close()
         self.call_from_thread(self.query_one(Dashboard).refresh_stats, self.core)
 
 

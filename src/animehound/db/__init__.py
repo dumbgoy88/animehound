@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from importlib import resources
@@ -29,6 +30,10 @@ class Database:
         self.conn = sqlite3.connect(uri, uri=readonly, timeout=30, isolation_level=None,
                                     check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
+        # One connection may be shared by a UI thread and a worker. Without this lock a
+        # write from one thread would silently join (and be rolled back with) the other
+        # thread's open transaction. Held for the whole of tx() and for each statement.
+        self._lock = threading.RLock()
         c = self.conn
         c.execute("PRAGMA foreign_keys = ON")
         c.execute("PRAGMA busy_timeout = 30000")
@@ -42,35 +47,42 @@ class Database:
 
     # -- helpers ---------------------------------------------------------
     def execute(self, sql: str, params: Any = ()) -> sqlite3.Cursor:
-        return self.conn.execute(sql, params)
+        with self._lock:
+            return self.conn.execute(sql, params)
 
     def executemany(self, sql: str, seq) -> sqlite3.Cursor:
-        return self.conn.executemany(sql, seq)
+        with self._lock:
+            return self.conn.executemany(sql, seq)
 
     def query(self, sql: str, params: Any = ()) -> list[sqlite3.Row]:
-        return self.conn.execute(sql, params).fetchall()
+        with self._lock:
+            return self.conn.execute(sql, params).fetchall()
 
     def one(self, sql: str, params: Any = ()) -> sqlite3.Row | None:
-        return self.conn.execute(sql, params).fetchone()
+        with self._lock:
+            return self.conn.execute(sql, params).fetchone()
 
     def scalar(self, sql: str, params: Any = ()) -> Any:
-        row = self.conn.execute(sql, params).fetchone()
+        with self._lock:
+            row = self.conn.execute(sql, params).fetchone()
         return None if row is None else row[0]
 
     @contextmanager
     def tx(self, immediate: bool = True) -> Iterator[sqlite3.Connection]:
-        """Explicit transaction. Nested use joins the outer transaction."""
-        if self.conn.in_transaction:
-            yield self.conn
-            return
-        self.conn.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
-        try:
-            yield self.conn
-        except BaseException:
-            self.conn.execute("ROLLBACK")
-            raise
-        else:
-            self.conn.execute("COMMIT")
+        """Explicit transaction. Nested use (same thread) joins the outer transaction;
+        another thread sharing this connection waits until it ends."""
+        with self._lock:
+            if self.conn.in_transaction:
+                yield self.conn
+                return
+            self.conn.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
+            try:
+                yield self.conn
+            except BaseException:
+                self.conn.execute("ROLLBACK")
+                raise
+            else:
+                self.conn.execute("COMMIT")
 
     def kv_get(self, key: str, default: Any = None) -> Any:
         v = self.scalar("SELECT value FROM kv WHERE key=?", (key,))

@@ -11,6 +11,7 @@ import os
 import stat
 import time
 from collections import defaultdict
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Callable, Literal
 
@@ -84,14 +85,31 @@ def apply_lock_path(db: Database) -> str:
 
 def apply_running(db: Database) -> bool:
     """True if some process is applying a plan right now (holds the apply flock)."""
+    with apply_lock(db) as got:
+        return not got
+
+
+@contextmanager
+def apply_lock(db: Database, wait: float = 0.0):
+    """Hold the apply flock (yields True) or yield False if someone else holds it.
+    Crash recovery runs under it too, so it can't mistake a plan that starts applying
+    at that very moment for an interrupted one. ``wait`` retries for that many seconds."""
     import fcntl
-    with open(apply_lock_path(db), "a") as fh:
-        try:
-            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
-        fcntl.flock(fh, fcntl.LOCK_UN)
-        return False
+    fh = open(apply_lock_path(db), "a")
+    try:
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    yield False
+                    return
+                time.sleep(0.1)
+        yield True
+    finally:
+        fh.close()
 
 
 def _class_sql(opts: "PlanOptions") -> tuple[str, list]:
@@ -142,6 +160,8 @@ def _already_in_place(db: Database, op: str, src: str, dst: str) -> str | None:
 
 
 class Organizer:
+    lock_wait = 5.0   # seconds apply waits for the lock (startup recovery holds it briefly)
+
     def __init__(self, db: Database, settings: Settings, torrents: TorrentManager | None = None):
         self.db = db
         self.settings = settings
@@ -552,16 +572,10 @@ class Organizer:
               log: Callable[[str], None] | None = None) -> dict:
         """Apply the approved items. Only one plan may be applied at a time (an
         flock next to the database; released automatically if the process dies)."""
-        import fcntl
-        lock = open(apply_lock_path(self.db), "a")
-        try:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise ValueError("another plan is being applied right now; wait for it to finish") from None
+        with apply_lock(self.db, wait=self.lock_wait) as got:   # wait out a moment of startup recovery
+            if not got:
+                raise ValueError("another plan is being applied right now; wait for it to finish")
             res = self._apply(plan_id, cancel=cancel, progress=progress, log=log)
-        finally:
-            lock.close()
         self.refresh_media_ignores(log=log)
         return res
 
