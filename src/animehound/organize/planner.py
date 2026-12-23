@@ -625,6 +625,8 @@ class Organizer:
                     self.torrents.relocate(t["client"], t["info_hash"], it["dest_path"],
                                            log=log or (lambda m: None))
                 else:
+                    if not os.path.lexists(it["dest_path"]):   # an existing one is judged by the executor
+                        self._check_space(plan["destination"], it["extra_bytes"] or 0)
                     f = self.db.one("SELECT size, mtime_ns, inode FROM files WHERE path=?", (it["source_path"],))
                     ex.run(FileOp(it["operation"], it["source_path"], it["dest_path"],
                                   expect_size=f["size"] if f else None,
@@ -663,6 +665,23 @@ class Organizer:
         self.db.execute("UPDATE plans SET status=?, applied_at=? WHERE id=?", (status, time.time(), plan_id))
         self._register_library(plan["destination"], plan["template"], organized_dirs)
         return {"done": done, "failed": failed, "status": status, "batch": ex.batch}
+
+    SPACE_RESERVE = 1 << 30   # never fill the destination past this: torrent clients write there too
+
+    def _check_space(self, dest_root: str, need: int) -> None:
+        """Space may have changed since the plan was made (plans keep for days): refuse an
+        operation that needs new space before it fills the disk, instead of failing mid-copy."""
+        if need <= 0:
+            return
+        import errno
+        import shutil
+        try:
+            free = shutil.disk_usage(dest_root).free
+        except OSError:
+            return   # the executor reports a missing destination itself
+        if free - need < self.SPACE_RESERVE:
+            raise OSError(errno.ENOSPC, f"not enough free space at the destination: needs {need:,} bytes, "
+                                        f"{free:,} free (keeps {self.SPACE_RESERVE >> 20} MiB free)")
 
     @staticmethod
     def _library_release_dir(dest_root: str, dest_path: str, template: str) -> str:

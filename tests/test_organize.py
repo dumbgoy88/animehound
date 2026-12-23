@@ -434,3 +434,22 @@ def test_organized_files_never_come_back(db, settings, scanned, tmp_path):
         again = next(i for i in items if i["source_path"] == pending[0]["source_path"])
         assert again["status"] == "rejected"                     # rejection survived the apply
     assert not [i for i in items if i["status"] == "pending" and i["release_id"] in (rid,)]
+
+
+def test_apply_refuses_copies_when_space_ran_out_since_planning(db, settings, scanned, monkeypatch):
+    import shutil
+    from collections import namedtuple
+    src, dest, _ = scanned
+    org = Organizer(db, settings)
+    pid = org.create_plan(PlanOptions(destination=str(dest), strategy="copy"))
+    db.execute("UPDATE plan_items SET conflict=NULL WHERE plan_id=? AND conflict='insufficient space'", (pid,))
+    items = [i for i in org.items(pid) if i["status"] == "pending" and i["operation"] == "copy"][:2]
+    org.approve(pid, [i["id"] for i in items])
+    Usage = namedtuple("Usage", "total used free")
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: Usage(10 << 30, (10 << 30) - (512 << 20), 512 << 20))
+    res = org.apply(pid)
+    assert res["failed"] == 2 and res["done"] == 0
+    for it in org.items(pid):
+        if it["id"] in {i["id"] for i in items}:
+            assert it["status"] == "failed" and "not enough free space" in it["error"]
+            assert not os.path.exists(it["dest_path"])
