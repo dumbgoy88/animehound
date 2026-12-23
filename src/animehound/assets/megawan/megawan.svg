@@ -38,10 +38,23 @@
   <path fill="#b9a9fc" d="M61 155Q30 162 33 190Q36 211 72 211L84 181M164 155Q196 164 189 195Q187 207 152 211L141 181"/>
   <path fill="#98e4d8" d="M152 177Q171 183 171 208L154 215 135 184Z"/>
   <g id="props" display="none"><use xlink:href="#disc" x="113" y="198"/></g>
-  <g id="pair" display="none"><use xlink:href="#disc" x="93" y="197"/><use xlink:href="#disc" x="135" y="197"/></g>
+  <g id="pair" display="none"><use xlink:href="#disc" x="89" y="201"/><use xlink:href="#disc" x="140" y="201"/></g>
+ <g id="box" display="none" fill="#d98b68">
+  <path d="M26 177H199L194 235H31Z"/>
+  <path fill="#ffca89" d="M26 177H199L217 199H12Z"/>
+  <path fill="#ffdfa6" stroke-width="3" d="M96 178H130L135 229H91Z"/>
+  <path fill="none" d="M158 223v-14l-5 5m5-5 5 5m12 9v-14l-5 5m5-5 5 5"/>
+ </g>
+ <g id="stack" display="none" stroke-width="4">
+  <rect x="74" y="186" width="81" height="15" rx="5" fill="#ff96b4"/>
+  <rect x="74" y="201" width="81" height="15" rx="5" fill="#ffdb86"/>
+  <rect x="74" y="216" width="81" height="15" rx="5" fill="#95e4d8"/>
+  <path stroke="white" d="M88 193h9m-9 15h9m-9 15h9"/>
+  <path d="M107 193h32m-25 15h25m-30 15h30"/>
+ </g>
   <g id="tucked" display="none"><path fill="#98e4d8" d="M76 177Q57 183 55 208L72 215 91 184Z"/><path d="M66 206Q69 181 91 186Q108 192 101 209Q75 220 66 206Z"/><path fill="none" stroke-width="3" d="M83 211l2-6m6 5 2-6"/></g>
-  <path d="M160 206Q157 181 135 186Q118 192 125 209Q151 220 160 206Z"/>
-  <path fill="none" stroke-width="3" d="M143 7-2-6m-6 5-2-6"/>
+  <g id="right"><path d="M160 206Q157 181 135 186Q118 192 125 209Q151 220 160 206Z"/>
+  <path fill="none" stroke-width="3" d="M143 211l-2-6m-6 5-2-6"/></g>
  </g>
  <g id="head">
   <g id="ears">
@@ -77,6 +90,21 @@
  <g id="wave"><path fill="#b9a9fc" d="M59 191Q49 217 26 205Q12 196 18 178L54 164Z"/>
  <path fill="#98e4d8" d="M16 189l-5-15 43-17 6 15Z"/>
  <use xlink:href="#paw" transform="translate(30 155) rotate(-22)"/></g>
+ <g id="plug" display="none">
+  <path fill="none" stroke-width="12" d="M103 132Q75 126 70 153C55 217 14 185 26 164"/>
+  <path fill="none" stroke="#76cdcc" stroke-width="5" d="M103 132Q75 126 70 153C55 217 14 185 26 164"/>
+  <path fill="#a7f3e7" stroke-width="4" d="M14 163V139H37V163Z"/>
+  <path stroke-width="3" d="M21 140v8m8-8v8m-14 8h21"/>
+ </g>
+ <g id="cap" display="none">
+  <path fill="#9c90ec" d="M54 48Q89-12 155 11Q186 18 194 53Q159 28 137 41Z"/>
+  <path fill="#d3caff" d="M48 43Q105 12 168 44L160 60Q110 37 55 60Z"/>
+  <circle fill="#fff8e4" cx="195" cy="56" r="16"/>
+  <use xlink:href="#star" x="120" y="21" transform="scale(.85) translate(21 2)"/>
+ </g>
+ <g id="motion" display="none" stroke-width="5" fill="none" stroke="#ffabcb">
+  <path d="M161 228Q207 231 224 210M198 232l14-4M22 83Q8 69 12 41M7 83l-3-9"/>
+ </g>
  <g id="love" display="none"><use xlink:href="#heart" transform="translate(215 32) rotate(15)"/></g>
  <path id="zzz" display="none" stroke="#bba4fb" fill="none" d="M202 90h10l-10 11h10m-4-31h14l-14 13h14m-6-39h18l-18 18h18"/>
  <g id="question" display="none" stroke="#f683a2" stroke-width="8" fill="none"><path d="M202 21c1-22 40-12 21 6q-8 6-8 11m0 14v1"/></g>

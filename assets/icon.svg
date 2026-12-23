@@ -26,23 +26,6 @@
  <path id="heart" fill="#ff789d" d="M0 15Q-26-1-16-11Q-8-18 0-8Q9-18 16-11Q26-1 0 15Z" />
 </defs>
 <g fill="url(#fur)" stroke="#432c4a" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
- <g id="body" display="none">
-  <path id="tail" d="M142 195C189 194 173 139 218 130L212 140Q224 134 231 136C215 153 247 180 220 209L229 207Q209 238 149 219Z" />
-  <path fill="#f5ccd1" stroke="none" d="M165 199Q193 189 192 160L199 175 207 163Q215 198 182 210Q199 210 212 203Q197 219 166 216Z" />
-  <path fill="#a294ea" d="M57 209Q49 164 78 141H144Q177 161 166 211Q117 238 57 209" />
-  <path fill="#d6c6ff" d="M66 171Q40 156 52 139L169 138Q180 168 134 181L115 174 99 182Z" />
-  <path d="M79 206Q90 215 90 225Q78 236 49 228Q40 217 53 210Q66 202 79 206ZM149 206Q136 212 136 226Q151 236 176 227Q188 208 149 206Z" />
-  <path fill="none" stroke-width="3" d="M59 228l1-7m105 0 2 7M113 177v42" />
-  <path fill="#ff88ab" d="M84 158Q114 182 142 158L143 146H84Z" />
-  <use xlink:href="#star" x="113" y="174" />
-  <path fill="#b9a9fc" d="M61 155Q30 162 33 190Q36 211 72 211L84 181M164 155Q196 164 189 195Q187 207 152 211L141 181" />
-  <path fill="#98e4d8" d="M152 177Q171 183 171 208L154 215 135 184Z" />
-  <g id="props" display="none"><use xlink:href="#disc" x="113" y="198" /></g>
-  <g id="pair" display="none"><use xlink:href="#disc" x="93" y="197" /><use xlink:href="#disc" x="135" y="197" /></g>
-  <g id="tucked" display="none"><path fill="#98e4d8" d="M76 177Q57 183 55 208L72 215 91 184Z" /><path d="M66 206Q69 181 91 186Q108 192 101 209Q75 220 66 206Z" /><path fill="none" stroke-width="3" d="M83 211l2-6m6 5 2-6" /></g>
-  <path d="M160 206Q157 181 135 186Q118 192 125 209Q151 220 160 206Z" />
-  <path fill="none" stroke-width="3" d="M143 7-2-6m-6 5-2-6" />
- </g>
  <g id="head">
   <g id="ears">
    <path d="M28 95Q10 54 26 12Q32-2 83 49L148 46Q196-3 201 17Q214 69 195 93Z" />
@@ -56,10 +39,6 @@
   <g stroke="none" fill="#ffb4b7"><ellipse cx="50" cy="122" rx="20" ry="8" /><ellipse cx="175" cy="122" rx="20" ry="8" /></g>
   <path fill="none" stroke="#f07c91" stroke-width="3" d="M39 125l4-6m4 7 4-6m4 6 4-6m105 5 4-6m4 7 4-6m4 6 4-6" />
   <g id="open"><use xlink:href="#eye" x="76" y="99" /><use xlink:href="#eye" x="149" y="99" /></g>
-  <path id="happy" display="none" fill="none" stroke-width="7" d="M60 104Q74 77 87 104M138 104Q151 77 165 104" />
-  <path id="closed" display="none" fill="none" stroke-width="6" d="M59 99Q74 111 87 99M138 99Q151 111 166 99" />
-  <g id="smug" display="none"><path fill="#432c4a" d="M65 96Q74 130 83 96ZM142 96Q151 130 160 96Z" /><path d="M57 96h32m47 0h32" /></g>
-  <g id="stars" display="none"><use xlink:href="#star" x="74" y="98" /><use xlink:href="#star" x="151" y="98" /></g>
   <g id="glasses">
    <path fill="none" d="M26 88l14 6m145 0 14-6M104 100q8-7 17 0" />
    <use xlink:href="#lens" x="72" y="98" /><use xlink:href="#lens" x="153" y="98" />
@@ -69,17 +48,7 @@
    <path fill="white" d="M120 134l5 9 5-11" />
    <path fill="none" d="M94 128Q102 141 113 129Q124 141 132 128" />
   </g>
-  <path id="grin" display="none" fill="#ff91aa" stroke-width="4" d="M96 128Q113 135 129 128Q114 163 96 128Z" />
-  <path id="worry" display="none" fill="none" stroke-width="4" d="M102 136q11-11 22 0M56 83l22-7m69 0 22 7" />
-  <ellipse id="oh" display="none" cx="113" cy="134" rx="6" ry="7" fill="#e87c94" stroke-width="4" />
   <use xlink:href="#star" x="167" y="50" transform="rotate(14 167 50)" />
  </g>
- <g id="wave" display="none"><path fill="#b9a9fc" d="M59 191Q49 217 26 205Q12 196 18 178L54 164Z" />
- <path fill="#98e4d8" d="M16 189l-5-15 43-17 6 15Z" />
- <use xlink:href="#paw" transform="translate(30 155) rotate(-22)" /></g>
- <g id="love" display="none"><use xlink:href="#heart" transform="translate(215 32) rotate(15)" /></g>
- <path id="zzz" display="none" stroke="#bba4fb" fill="none" d="M202 90h10l-10 11h10m-4-31h14l-14 13h14m-6-39h18l-18 18h18" />
- <g id="question" display="none" stroke="#f683a2" stroke-width="8" fill="none"><path d="M202 21c1-22 40-12 21 6q-8 6-8 11m0 14v1" /></g>
- <path id="sweat" display="none" fill="#9ce6ff" d="M195 80q-24 32 0 32t0-32Z" />
-</g>
+ </g>
 </svg>

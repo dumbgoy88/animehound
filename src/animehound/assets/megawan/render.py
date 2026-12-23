@@ -22,6 +22,11 @@ POSES = {
     "error": "tucked worry sweat",
     "recommend": "tucked props smug",
     "backlog": "tucked smug",
+    "empty": "tucked box",
+    "offline": "tucked plug worry",
+    "organized": "tucked stack happy",
+    "loading": "tucked motion oh",
+    "night": "tucked cap smug",
     "favorite": "tucked props happy love",
 }
 
@@ -37,7 +42,13 @@ def sticker(mood, layers):
         if layer in ("grin", "oh", "worry"):
             parts["smile"].set("display", "none")
     if mood in ("no_results", "sleep", "scanning"):
-        parts["head"].set("transform", "rotate(-9 112 104)" if mood == "no_results" else "rotate(7 112 104)")
+        parts["head"].set("transform", "translate(0 5) rotate(-8 112 104)" if mood == "no_results" else "translate(0 5) rotate(7 112 104)")
+    if mood in ("scanning", "favorite", "recommend", "duplicate"):
+        parts["tucked"].set("transform", "translate(-9 2)")
+        parts["right"].set("transform", "translate(9 2)")
+    if mood == "loading":
+        parts["head"].set("transform", "translate(0 9) rotate(8 112 104)")
+        parts["tail"].set("transform", "rotate(-19 172 194)")
     if mood == "searching":
         parts["wave"].set("transform", "translate(11 -30) rotate(20 32 156)")
     if mood == "backlog":
@@ -49,6 +60,10 @@ def sticker(mood, layers):
     if mood == "icon":
         for key in ("wave", "body"):
             parts[key].set("display", "none")
+        for parent in list(svg.iter()):
+            for child in list(parent):
+                if child.get("display") == "none":
+                    parent.remove(child)
         svg.getroot().attrib.update(viewBox="0 -24 225 225", width="256", height="256")
         svg.write(ROOT.parents[3] / "assets/icon.svg", encoding="utf-8")
         return

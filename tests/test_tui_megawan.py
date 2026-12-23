@@ -35,7 +35,7 @@ async def test_home_reactions(mode, monkeypatch):
                 assert dog.mood == mood
                 dog.react(mood, "Test [literal]")
         if mode == "kitty":
-            assert messages and dog.portrait.image.name == "sleep.png"
+            assert messages and dog.portrait.image.name == "night.png"
             await pilot.press("?")
             assert dog.portrait.image is None
             dog.react("favorite")

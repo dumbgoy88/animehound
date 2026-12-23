@@ -12,7 +12,7 @@ from textual.widgets import Static
 from .theme import LAV, MINT, PANEL, PINK
 
 ART = Path(__file__).resolve().parents[1] / "assets" / "megawan"
-ALIASES = {"night": "sleep", "offline": "error", "loading": "scanning", "empty": "idle", "organized": "match"}
+SPRITE_ALIASES = {"night": "sleep", "offline": "error", "loading": "scanning", "empty": "idle", "organized": "match"}
 LINES = {
     "default": "I saved your place. One more episode?",
     "empty": "An empty shelf! I call dibs on the OVA section.",
@@ -131,12 +131,13 @@ class Megawan(Widget, can_focus=False):
             self.set_timer(.18, lambda: self._paint(self.mood))
 
     def _paint(self, mood):
-        pose = ALIASES.get(mood, mood)
         if self.portrait is not None:
-            image = ART / f"{pose}.png"
+            image = ART / f"{mood}.png"
             if not isinstance(self.app.screen, ModalScreen) and self.portrait.image != image:
                 self.portrait.image = image
-        elif self.text_only:
+            return
+        pose = SPRITE_ALIASES.get(mood, mood)
+        if self.text_only:
             eyes = {"sleep": "-ω-", "blink": "-ω-", "match": "^ω^", "error": "ó_ò",
                     "favorite": "♥ω♥", "no_results": "o_o"}.get(pose, "oωo")
             self.face.update(Text(f"U·{eyes}·U", style=PINK))
