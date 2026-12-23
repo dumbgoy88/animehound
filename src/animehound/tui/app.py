@@ -50,14 +50,15 @@ MASCOT_MOODS = ("default", "idle", "sleep", "scanning", "searching", "match", "r
 HELP = """
 # AnimeHound keys
 
-**Global**: `1`/`F1` Dashboard · `2`/`F2` Library · `3`/`F3` Review · `4`/`F4` Organize · `5`/`F5` Discover · `6`/`F6` Duplicates · `7`/`F7` History · `8`/`F8` Search · `?` help · `q` quit
+**Global**: `1`/`F1` Dashboard · `2`/`F2` Library · `3`/`F3` Review · `4`/`F4` Organize · `5`/`F5` Discover · `6`/`F6` Duplicates · `7`/`F7` History · `8`/`F8` Search · `?` help · `ctrl+p` command palette (every action, Megawan toggles) · `q` quit
 
 
 **Lists**: `j/k` move · `g/G` or `home/end` top/bottom · `space` select · `ctrl+a` select all visible · `/` search · `esc` clear selection
 `tab` jump between list and right-hand pane · `→` / `←` go to the right pane / back to the list (scroll the pane with arrows/PgUp/PgDn)
 
 **Library**: `r` then `1-9`/`0` rate (0 = 10; `r -` clears) · `f` favourite · `w` completed · `p` plan to watch · `d` dropped
-`t` tag selection · `T` negative tag · `x` exclude from training · `enter`/`e` episodes (pick & play) · `o` open folder · `P` play next episode
+`t` tag selection · `T` negative tag · `x` exclude from training · `enter`/`e` episodes (pick & play) · `o` open folder · `P` play next episode · `y`/`Y` copy title/path
+The status and sort pickers (filters: favourites, unrated, not on disk; sort by size on disk…) are remembered
 
 **Episodes window**: `enter` play · `a` play from here (playlist) · `w` toggle watched · `x` show extras/bonus · `esc` close
 
@@ -68,6 +69,7 @@ HELP = """
 
 **Discover (rapid review)**: `enter`/`R` run · `y` accept · `n` reject · `w` watchlist · `s` skip · `h` hide franchise
 `m` more like this · `l` less like this · `x` not anime · `v` already watched · `r` + digit seen it and rate · `o` open info page · `u` undo
+Quick picks: **tonight** (short things you already own but haven't watched) · **short binge** (≤ 13 episodes) · **movie night** · **surprise me** · **80s & 90s** — the mode you used last is remembered
 Modes: **shelves** (rows: because you liked…, studios, themes, movie night, short binges…) · **seen_sweep** (famous titles: mark what you've seen) · **time_machine** (best of a year by season; type a year, or get a random one you've barely explored) · **taste_gaps** (themes, studios, decades you've under-explored)
 `D` download: search nyaa (→ your torrent client) and XDCC · `ctrl+d` downloads & progress
 
@@ -1705,6 +1707,41 @@ class OrganizePane(ListPane):
                                      "and will be left untouched)"), go)
 
 
+# Discover menu: shortcut presets first, then the engine's modes with a plain-words description
+DISCOVER_MODES = {
+    "shelves": "shelves: rows of picks by theme",
+    "tonight": "tonight: something short you already have",
+    "short_binge": "short binge: 13 episodes or fewer",
+    "movie_night": "movie night: films only",
+    "surprise": "surprise me: a random pick that fits",
+    "classics": "80s & 90s: retro picks",
+    "seen_sweep": "seen-it sweep: mark famous ones",
+    "time_machine": "time machine: best of a year",
+    "taste_gaps": "taste gaps: under-explored",
+    "rediscover": "rediscover: owned but never watched",
+    "complete": "complete: sequels/OVAs of shows you have",
+    "general": "general: best fit for your taste",
+    "hidden_gems": "hidden gems: well liked, little known",
+    "deep_cuts": "deep cuts: obscure neighbours of favourites",
+    "obscure_ova": "obscure OVAs",
+    "retro": "retro: older titles",
+    "staff": "staff: same directors/studios",
+    "mood": "mood: type tags below (cozy, surreal…)",
+    "more_like": "more like: the Library selection or ids below",
+    "combined": "combined: blend of several seeds",
+    "contrasting": "contrasting: between your taste clusters",
+    "experimental": "experimental: outside your usual",
+    "roulette": "roulette: anything relevant, shuffled",
+}
+DISCOVER_PRESETS = {
+    "tonight": {"mode": "rediscover", "max_episodes": 13, "require_evidence": False},
+    "short_binge": {"mode": "general", "max_episodes": 13},
+    "movie_night": {"mode": "general", "formats": ["MOVIE"]},
+    "surprise": {"mode": "roulette"},
+    "classics": {"mode": "retro", "decades": [1980, 1990]},
+}
+
+
 class DiscoverPane(ListPane):
     BINDINGS = ListPane.BINDINGS + [
         Binding("R", "run", "Run"), Binding("F", "run(1)", "Fresh run"), Binding("y", "decide('accepted')", "Want"), Binding("n", "decide('rejected')", "Not interested"),
@@ -1718,13 +1755,11 @@ class DiscoverPane(ListPane):
     _rating_pending = False
 
     def compose(self) -> ComposeResult:
-        modes = [("shelves: rows of picks by theme", "shelves"), ("seen-it sweep: mark famous ones", "seen_sweep"),
-                 ("time machine: best of a year", "time_machine"), ("taste gaps: under-explored", "taste_gaps")]
-        modes += [(m, m) for m in ("general", "hidden_gems", "retro", "obscure_ova", "deep_cuts", "staff", "mood",
-                                   "experimental", "roulette", "contrasting", "rediscover", "complete", "more_like",
-                                   "combined")]
+        modes = [(label, key) for key, label in DISCOVER_MODES.items()]
+        last_mode = self.app.core.db.kv_get("tui.discover_mode")
         with Horizontal(classes="bar"):
-            yield Select(modes, value="shelves", id="rc-mode", allow_blank=False)
+            yield Select(modes, value=last_mode if last_mode in DISCOVER_MODES else "shelves", id="rc-mode",
+                         allow_blank=False)
             yield Select([(str(n), n) for n in (25, 50, 100, 250, 500, 1000)], value=50, id="rc-count", allow_blank=False)
             yield Select([(o, o) for o in ("any", "mainstream", "less_mainstream", "hidden_gems", "obscure",
                                            "deep_cuts", "extremely_obscure")], value="any", id="rc-obs", allow_blank=False)
@@ -1766,12 +1801,22 @@ class DiscoverPane(ListPane):
                 seeds.append(int(part))
             else:
                 moods.append(part)
+        try:
+            self.app.core.db.kv_set("tui.discover_mode", mode)
+        except Exception:  # noqa: BLE001
+            pass
+        preset = dict(DISCOVER_PRESETS.get(mode, {}))
+        mode = preset.pop("mode", mode)
         if mode in ("more_like", "combined") and not seeds:
             lib = self.app.screen.query(LibraryPane)
             seeds = [int(k) for k in (lib.first().targets() if lib else [])]
-        p = RecParams(mode=mode, count=self.query_one("#rc-count", Select).value,
-                      obscurity=self.query_one("#rc-obs", Select).value, mood_tags=moods, decades=decades,
-                      seed_anime=seeds, avoid_runs=avoid_runs, year_min=year, year_max=year)
+        kw = dict(mode=mode, count=self.query_one("#rc-count", Select).value,
+                  obscurity=self.query_one("#rc-obs", Select).value, mood_tags=moods, decades=decades,
+                  seed_anime=seeds, avoid_runs=avoid_runs, year_min=year, year_max=year)
+        for k, v in preset.items():   # a preset's own filters win unless you typed something for them
+            if not kw.get(k):
+                kw[k] = v
+        p = RecParams(**kw)
         self.app.notify("computing fresh recommendations (nothing from the last run)…" if avoid_runs
                         else "computing recommendations…")
         self._compute(p)
