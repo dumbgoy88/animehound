@@ -31,6 +31,19 @@ and recommends what to watch next, explaining why.</p>
 
 ## 📸 Screenshots
 
+![Home with Megawan, library counts and watch progress](docs/screenshots/tui-home-120x36-on.png)
+
+Megawan uses a [set of illustrated reactions](docs/screenshots/megawan.png) in Kitty and the
+[desktop sidebar](docs/screenshots/gui-megawan.png). Other terminals get a hand-drawn pixel
+sprite. The desktop Settings page lets you hide Megawan, turn off dialogue or reduce motion.
+
+Compare [Home without Megawan](docs/screenshots/tui-home-120x36-off.png) or see the wider
+200×50 layout [with](docs/screenshots/tui-home-200x50-on.png) and
+[without](docs/screenshots/tui-home-200x50-off.png) the mascot.
+
+To try the fixture library in a temporary directory, run
+`demo=$(uv run scripts/demo_home.py) && ANIMEHOUND_HOME="$demo" uv run animehound-tui` from this checkout.
+
 <table>
 <tr><td><img src="docs/screenshots/tui-library.png" alt="Library in the TUI with cover art and rating meters"></td>
 <td><img src="docs/screenshots/gui-recommend.png" alt="Recommendations in the desktop app with explanations"></td></tr>
