@@ -70,3 +70,20 @@ def test_recovery_skips_while_apply_lock_held(monkeypatch):
     assert calls == [1]
     App().db
     assert calls == [1, 1]
+
+
+def test_terminal_escapes_in_untrusted_names_are_stripped():
+    from rich.console import Console
+    from rich.text import Text
+    from textual.content import Content
+
+    from animehound.termsafe import clean, harden
+    harden()
+    evil = "Show \x1b]52;c;cHduZWQ=\x07- 01 \x1b[2J\x9b31m\x7f.mkv"
+    for plain in (Text(evil).plain, Content(evil).plain, Content.from_markup(evil).plain, clean(evil)):
+        assert not any(ord(ch) < 0x20 or 0x7F <= ord(ch) < 0xA0 for ch in plain), repr(plain)
+        assert "Show" in plain and ".mkv" in plain
+    con = Console(record=True, width=200, color_system=None, force_terminal=True)
+    con.print(evil)
+    assert "\x1b]52" not in con.export_text(styles=False)
+    assert "a\tb\nc" == Text("a\tb\nc").plain   # tabs and newlines survive

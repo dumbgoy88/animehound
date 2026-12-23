@@ -25,6 +25,9 @@ from textual.widgets import (Button, DataTable, Footer, Header, Input, Label, Ma
                              Select, Static, TabbedContent, TabPane)
 
 from ..core import App as Core
+from ..termsafe import harden as _harden_terminal
+
+_harden_terminal()   # untrusted names must not carry raw escape sequences to the terminal
 
 CoverImage = None
 _log = logging.getLogger("animehound.tui")

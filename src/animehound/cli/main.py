@@ -21,6 +21,9 @@ from rich.table import Table
 
 from ..core import App, env_display_available, setup_logging
 
+from ..termsafe import harden as _harden_terminal
+
+_harden_terminal()   # untrusted names must not carry raw escape sequences to the terminal
 con = Console()
 err = Console(stderr=True)
 
