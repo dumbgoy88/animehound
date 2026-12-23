@@ -884,13 +884,10 @@ class Dashboard(VerticalScroll):
     _welcomed = False
 
     def compose(self) -> ComposeResult:
-        settings = self.app.core.settings
         with Horizontal(id="desk"):
-            if settings.show_mascot:
-                yield Megawan(CoverImage)
+            yield Megawan(CoverImage)
             with Vertical(id="summary"):
-                if settings.show_mascot and settings.mascot_dialogue:
-                    yield Static(id="speech")
+                yield Static(id="speech")
                 with Horizontal(id="stickers"):
                     for name in ("library", "review", "plans", "offline"):
                         yield Static(id=f"count-{name}", classes="sticker")

@@ -55,6 +55,8 @@ class Megawan(Widget, can_focus=False):
     _last_line = ""
     _spoke = float("-inf")
     _nap = None
+    _blink_timer = None
+    _restore = None
 
     def __init__(self, cover_class, **kwargs):
         super().__init__(**kwargs)
@@ -74,17 +76,38 @@ class Megawan(Widget, can_focus=False):
     def on_mount(self):
         if self.portrait is not None:
             self.app.screen_change_signal.subscribe(self, self._resume)
-        if not self.app.core.settings.reduced_motion:
-            self.set_interval(9, self._blink)
+        self.apply_settings()
+
+    def apply_settings(self):
+        settings = self.app.core.settings
+        self.display = settings.show_mascot
+        bubble = self.screen.query_one("#speech", Static)
+        bubble.display = self.display and settings.mascot_dialogue
+        if not bubble.display:
+            bubble.update("")
+        elif not bubble.content:
+            bubble.update(Text(" Megawan  ✦  Archive club", style=LAV))
+
+        for timer in (self._blink_timer, self._nap, self._restore):
+            if timer:
+                timer.stop()
+        self._blink_timer = self._nap = self._restore = None
+        if not self.display:
+            if self.portrait is not None:
+                self.portrait.image = None
+            return
+        self._paint(self.mood)
+        if not settings.reduced_motion:
+            self._blink_timer = self.set_interval(9, self._blink)
             self.wake()
 
     def _resume(self, screen):
         # A modal may have saved a blink frame, or a scan may have finished behind it.
-        if screen is self.screen:
+        if self.display and screen is self.screen:
             self._paint(self.mood)
 
     def wake(self):
-        if self.app.core.settings.reduced_motion:
+        if not self.display or self.app.core.settings.reduced_motion:
             return
         if self.mood == "sleep":
             self.react("default")
@@ -96,7 +119,7 @@ class Megawan(Widget, can_focus=False):
     def _blink(self):
         if self.mood == "default" and self.is_on_screen and not isinstance(self.app.screen, ModalScreen):
             self._paint("blink")
-            self.set_timer(.18, lambda: self._paint(self.mood))
+            self._restore = self.set_timer(.18, lambda: self._paint(self.mood))
 
     def _paint(self, mood):
         if self.portrait is not None:
@@ -116,7 +139,9 @@ class Megawan(Widget, can_focus=False):
         if not self.app.core.settings.reduced_motion:
             self.wake()
             self._paint("favorite")
-            self.set_timer(1, lambda: self._paint(self.mood))
+            if self._restore:
+                self._restore.stop()
+            self._restore = self.set_timer(1, lambda: self._paint(self.mood))
 
     def react(self, mood, line=None, **facts):
         self.mood = mood
