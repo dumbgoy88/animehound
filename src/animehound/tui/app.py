@@ -2180,7 +2180,10 @@ class AnimeHoundTUI(App):
                f"({st.releases_seen} releases)")
         self.call_from_thread(self.log_line, f"[green]{msg}[/] {st.by_class}")
         for u in st.roots_unavailable:
-            self.call_from_thread(self.log_line, f"[yellow]unavailable: {u}[/]")
+            self.call_from_thread(self.log_line, f"[yellow]unavailable: {_e(u)}[/]")
+        if st.errors:   # unreadable folders, undecodable names... (full list in the log file)
+            self.call_from_thread(self.log_line, f"[yellow]{len(st.errors)} item(s) could not be read:[/] "
+                              + "; ".join(_e(x) for x in st.errors[:5]) + (" …" if len(st.errors) > 5 else ""))
         self.call_from_thread(self.notify, msg + ("" if not st.roots_unavailable else
                                                   f"\n{len(st.roots_unavailable)} folder(s) unavailable"),
                               timeout=10)
