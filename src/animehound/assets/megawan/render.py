@@ -1,11 +1,11 @@
-"""Regenerate the local 192px sticker set and desktop icon with uv run render.py (needs rsvg-convert)."""
+"""Regenerate the local stickers, terminal faces and desktop icon with uv run render.py (needs rsvg-convert)."""
 
 import io
 import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageFilter
 
 ROOT = Path(__file__).resolve().parent
 POSES = {
@@ -53,6 +53,7 @@ def sticker(mood, layers):
         parts["wave"].set("transform", "translate(11 -30) rotate(20 32 156)")
     if mood == "backlog":
         parts["glasses"].set("transform", "translate(0 12)")
+        parts["smug"].set("transform", "translate(0 -10)")
     if mood == "error":
         parts["ears"].set("transform", "translate(-6 30) scale(1.05 .65)")
     if mood == "match":
@@ -70,6 +71,26 @@ def sticker(mood, layers):
     png = subprocess.check_output(["rsvg-convert", "-w", "192"], input=ET.tostring(svg.getroot()))
     with Image.open(io.BytesIO(png)) as image:
         image.quantize(colors=192, dither=Image.Dither.NONE).save(ROOT / f"{mood}.png", optimize=True)
+
+
+    # At half-cell resolution, spend the available pixels on his face. Thicken
+    # the frames and smile before sampling so they survive at one pixel wide.
+    parts["body"].set("display", "none")
+    if mood != "searching":
+        parts["wave"].set("display", "none")
+    parts["lens"][0].set("stroke-width", "7")
+    parts["smile"].set("stroke-width", "7")
+    if mood == "empty":
+        parts["oh"].attrib.pop("display")
+        parts["smile"].set("display", "none")
+        parts["head"].set("transform", "rotate(-5 112 104)")
+    if mood == "idle":
+        parts["open"].set("transform", "translate(0 4)")
+    svg.getroot().attrib.update(viewBox="0 0 225 168", width="450", height="336")
+    png = subprocess.check_output(["rsvg-convert"], input=ET.tostring(svg.getroot()))
+    with Image.open(io.BytesIO(png)) as image:
+        face = image.resize((29, 22), Image.Resampling.LANCZOS)
+        face.filter(ImageFilter.UnsharpMask(1, 80, 4)).save(ROOT / f"face-{mood}.png")
 
 
 if __name__ == "__main__":

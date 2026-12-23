@@ -8,6 +8,12 @@ RATING_COLORS = dict(enumerate((
     "#e1e9a6", "#ace6ae", MINT, SKY, PINK,
 )))
 
+
+def style_table(table):
+    # Keep the pink selection dot and rating colours visible on the cursor row.
+    table.cursor_foreground_priority = "renderable"
+
+
 CSS = f"""
 Screen {{ background: {BG}; color: {INK}; }}
 * {{ scrollbar-color: {EDGE}; scrollbar-background: {BG}; scrollbar-color-hover: {LAV};
@@ -25,8 +31,8 @@ DataTable {{ height: 1fr; background: {BG}; color: {INK}; }}
 DataTable > .datatable--header {{ background: {RAISED}; color: {LAV}; text-style: bold; }}
 DataTable > .datatable--even-row {{ background: {PANEL}; }}
 DataTable > .datatable--hover {{ background: {RAISED}; }}
-DataTable > .datatable--cursor {{ background: #48375a; color: {INK}; }}
-DataTable:focus > .datatable--cursor {{ background: #653c5c; color: {INK}; text-style: bold; }}
+DataTable > .datatable--cursor {{ background: #463956; color: {INK}; }}
+DataTable:focus > .datatable--cursor {{ background: #533557; color: #fff6dc; text-style: bold; }}
 Input, SelectCurrent {{ background: {PANEL}; border: tall {EDGE}; color: {INK}; }}
 Input:focus, Select:focus SelectCurrent {{ border: tall {PINK}; background: {RAISED}; }}
 Input > .input--placeholder {{ color: {MUTED}; }}
@@ -36,6 +42,9 @@ Bar > .bar--bar {{ color: {MINT}; }}
 Bar > .bar--complete {{ color: {PINK}; }}
 #detail {{ width: 46%; border-left: tall {LAV}; padding: 0 1; }}
 .cover {{ width: 24; height: 16; margin: 0 1 1 0; }}
+.mascot-cover {{ width: 29; height: 11; }}
+EmptyState {{ height: 1; color: {MUTED}; padding: 0 1; background: {PANEL}; }}
+.no-rows #detail {{ display: none; }}
 #rate-banner, #rc-rate-banner {{ height: 1; padding: 0 1; background: {RAISED}; }}
 #side {{ width: 46%; border-left: tall {LAV}; padding: 0 1; }}
 #org-progress-row {{ height: 1; display: none; }}
@@ -57,8 +66,8 @@ Button:hover {{ tint: {LAV} 12%; }}
 
 Dashboard {{ padding: 0 1; }}
 #desk {{ height: auto; background: {PANEL}; padding: 0 1; align-vertical: middle; }}
-Megawan {{ width: 23; height: 9; margin-right: 2; }}
-Megawan .cover {{ width: 18; height: 100%; margin: 0; }}
+Megawan {{ width: 29; height: 11; margin-right: 2; }}
+Megawan .cover {{ width: 22; height: 100%; margin: 0; }}
 Megawan.emote {{ width: 9; height: 1; }}
 #summary {{ height: auto; width: 1fr; }}
 #speech {{ border: round {EDGE}; color: {INK}; background: {RAISED}; }}

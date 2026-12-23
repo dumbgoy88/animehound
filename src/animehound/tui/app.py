@@ -26,7 +26,7 @@ from textual.widgets import (Button, DataTable, Footer, Header, Input, Label, Ma
 
 from ..core import App as Core
 from ..termsafe import harden as _harden_terminal
-from .mascot import Megawan
+from .mascot import EmptyState, Megawan, cover_placeholder, update_empty_state
 from .theme import CSS, LAV, MINT, MUTED, PEACH, PINK, RATING_COLORS, SKY
 
 _harden_terminal()   # untrusted names must not carry raw escape sequences to the terminal
@@ -831,6 +831,7 @@ def cover_widget(id_: str):
     if CoverImage is None:
         return Static("", id=id_)
     w = CoverImage(id=id_, classes="cover")
+    w.display = False
     return w
 
 
@@ -851,8 +852,10 @@ def show_cover(pane, widget_id: str, anime_id: int) -> None:
                 return
             try:
                 w = pane.query_one(f"#{widget_id}")
-                w.image = path
-                w.display = bool(path)
+                placeholder = not path and widget_id == "lib-cover"
+                w.set_class(placeholder, "mascot-cover")
+                w.image = cover_placeholder() if placeholder else path
+                w.display = bool(path) or (placeholder and core.settings.show_mascot)
             except Exception:
                 pass
         pane.app.call_from_thread(apply)
@@ -886,13 +889,10 @@ class Dashboard(VerticalScroll):
     _welcomed = False
 
     def compose(self) -> ComposeResult:
-        settings = self.app.core.settings
         with Horizontal(id="desk"):
-            if settings.show_mascot:
-                yield Megawan(CoverImage)
+            yield Megawan(CoverImage)
             with Vertical(id="summary"):
-                if settings.show_mascot and settings.mascot_dialogue:
-                    yield Static(id="speech")
+                yield Static(id="speech")
                 with Horizontal(id="stickers"):
                     for name in ("library", "review", "plans", "offline"):
                         yield Static(id=f"count-{name}", classes="sticker")
@@ -923,7 +923,54 @@ class Dashboard(VerticalScroll):
         self._wake()
 
     def on_show(self):
+        # Background pane reloads set the application subtitle even on Home.
+        self.screen.sub_title = ""
         self._wake()
+
+    def on_hide(self):
+        self.screen.sub_title = None
+
+    @staticmethod
+    def _storage_mood(paths):
+        import shutil
+
+        low = []
+        for path in paths:
+            try:
+                usage = shutil.disk_usage(path)
+            except OSError:
+                return "offline", "I can't reach one of your folders."
+            if usage.free * 20 < usage.total:
+                low.append(usage.free)
+        if low:
+            return "error", f"Only {min(low) / 2**30:.2f} GiB free on a library drive…"
+        return None
+
+    @work(exclusive=True, group="home-mood")
+    async def _home_mood(self, paths, offline, planned, empty):
+        import asyncio
+
+        dog = self.query_one(Megawan)
+        previous = dog.mood
+        if offline:
+            reaction = ("offline", None)
+        else:
+            # A sleeping or disconnected drive can take time to answer.
+            reaction = await asyncio.to_thread(self._storage_mood, paths) if paths else None
+        if previous != dog.mood:
+            return  # An action finished while the drives were waking up.
+        if reaction:
+            mood, line = reaction
+        elif time.localtime().tm_hour in (23, 0, 1, 2, 3, 4):
+            mood, line = "night", None
+        elif planned >= 25:
+            mood, line = "backlog", f"{planned:,} titles on your plan-to-watch shelf… Pick one?"
+        elif previous in ("default", "night", "backlog", "error", "offline", "empty"):
+            mood, line = ("empty" if empty else "default"), None
+        else:
+            return  # Keep the scan result or other explicit reaction.
+        if mood != previous or not dog.last_line or (line and line != dog.last_line):
+            self.app.megawan(mood, line)
 
     def refresh_stats(self, core: Core) -> None:
         from rich.table import Table
@@ -942,7 +989,9 @@ class Dashboard(VerticalScroll):
                     f"{recent.get('releases_seen', 0):,} releases · "
                     f"[{MINT}]{recent.get('releases_new', 0):,} new[/] · "
                     f"{recent.get('releases_changed', 0):,} changed · {recent.get('releases_missing', 0):,} gone")
-            self.app.megawan("empty" if not s["library_anime"] else "default")
+        if core.settings.show_mascot:
+            planned = core.db.scalar("SELECT count(*) FROM user_anime WHERE status='plan_to_watch'")
+            self._home_mood([r["path"] for r in roots if r["enabled"]], offline, planned, not s["library_anime"])
         for name, label, count, color in (
             ("library", "Library", s["library_anime"], MINT),
             ("review", "Needs review", s["review_pending"], PEACH),
@@ -961,9 +1010,11 @@ class Dashboard(VerticalScroll):
         paths = "  ·  ".join(f"{_e(r['path'])} ({r['kind']})" for r in roots)
         self.query_one("#roots", Static).update(f"[b {LAV}]Roots[/]  ·  " + (paths or "[yellow]none — run animehound setup[/]"))
         self.query_one("#quick").display = not s["library_anime"] or not scan
-        self.query_one("#last-scan", Static).update(_last_scan_line(core))
+        # Keep the space with the key so SVG exports retain it across style runs.
+        scan_line = _last_scan_line(core).replace("[/b] ", " [/b]")
+        self.query_one("#last-scan", Static).update(scan_line)
         watch = self.query_one("#watch", Static)
-        watch.border_title = " Continue watching "
+        watch.border_title = f" Continue watching   [{MUTED}]Library · P to play next[/] "
         cw = continue_watching(core.db, 6)
         watch.display = bool(cw)
         if cw:
@@ -981,7 +1032,6 @@ class Dashboard(VerticalScroll):
                     progress = Text.assemble(("━" * done, MINT), ("─" * (12 - done), "#746793"))
                 table.add_row(Text.assemble(("▶  ", MINT), c["title"]), Text(episode, style=PEACH), progress,
                               f"{c['seen']} / {c['episodes'] or '?'} watched")
-            watch.border_subtitle = " Library  ·  P to play next "
             watch.update(table)
 
 
@@ -1011,6 +1061,7 @@ class LibraryPane(ListPane):
                          allow_blank=False)
             yield Select(sorts, value=so if so in dict(sorts).values() else "title", id="lib-sort",
                          allow_blank=False)
+        yield EmptyState("U・ᴥ・U  No titles here. Try another filter or scan with S.")
         with Horizontal():
             yield PaneTable(cursor_type="row", zebra_stripes=True)
             yield VerticalScroll(cover_widget("lib-cover"), Static("", id="lib-detail"), id="detail")
@@ -1061,6 +1112,7 @@ class LibraryPane(ListPane):
             except Exception:
                 pass
         self.app.sub_title = f"{len(rows)} library entries"
+        update_empty_state(self)
 
     action_reload = reload
 
@@ -1275,6 +1327,7 @@ class ReviewPane(ListPane):
     show_all = False
 
     def compose(self) -> ComposeResult:
+        yield EmptyState("U・ᴥ・U  Nothing to review. My desk is clear!")
         with Horizontal():
             yield PaneTable(cursor_type="row", zebra_stripes=True)
             yield VerticalScroll(Static("", id="rv-detail"), id="detail")
@@ -1304,6 +1357,7 @@ class ReviewPane(ListPane):
                       key=str(r["id"]))
         self.restore_cursor(saved)
         self.app.sub_title = f"{len(rows)} releases {'(all)' if self.show_all else 'to review'}"
+        update_empty_state(self)
 
     def action_toggle_all(self) -> None:
         self.show_all = not self.show_all
@@ -1770,6 +1824,7 @@ class DiscoverPane(ListPane):
                      "h = hide franchise · m / l = more / less like this · D = download · u = undo[/dim]",
                      classes="bar")
         yield Static("", id="rc-rate-banner")
+        yield EmptyState("U・ᴥ・U  Ready to dig up a recommendation? Press R.")
         with Horizontal():
             yield PaneTable(cursor_type="row", zebra_stripes=True)
             yield VerticalScroll(cover_widget("rc-cover"), Static("", id="rc-detail"), id="detail")
@@ -1868,6 +1923,7 @@ class DiscoverPane(ListPane):
         pend = sum(1 for i in items if i["status"] == "pending")
         self.app.sub_title = (f"run #{self.run_id}: {len(items)} recommendations · {len(items) - pend} decided · "
                               f"{pend} to go")
+        update_empty_state(self)
 
     @on(DataTable.RowHighlighted)
     def detail(self, e: DataTable.RowHighlighted) -> None:
