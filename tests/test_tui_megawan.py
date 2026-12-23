@@ -134,3 +134,38 @@ async def test_home_context(monkeypatch, tmp_path):
         home.refresh_stats(core)
         await pilot.pause()
         assert dog.mood == "offline"
+
+
+async def test_empty_remarks_follow_live_settings(monkeypatch):
+    from textual_image.widget import HalfcellImage
+
+    from fixtures.catalog import fixture_catalog
+
+    from animehound.catalog.importer import import_offline_db
+    from animehound.core import App
+    from animehound.tui import app
+    from animehound.tui.mascot import EmptyState
+
+    monkeypatch.setattr(app, "CoverImage", HalfcellImage)
+    core = App()
+    core.settings.fetch_artwork = False
+    import_offline_db(core.db, fixture_catalog())
+    tui = app.AnimeHoundTUI(core)
+    async with tui.run_test(size=(120, 36)) as pilot:
+        await pilot.pause()
+        remarks = list(tui.query(EmptyState))
+        assert len(remarks) == 3 and all(r.display for r in remarks)
+        tui.toggle_setting("mascot_dialogue")
+        assert not any(r.display for r in remarks)
+        tui.toggle_setting("mascot_dialogue")
+        core.library.set_status([core.db.scalar("SELECT min(id) FROM anime")], "plan_to_watch")
+        await pilot.press("2")
+        lib = tui.query_one(app.LibraryPane)
+        assert not lib.query_one(EmptyState).display
+        await tui.workers.wait_for_complete()
+        cover = lib.query_one("#lib-cover")
+        assert cover.has_class("mascot-cover") and cover.display
+        tui.toggle_setting("show_mascot")
+        assert not cover.display and not any(r.display for r in remarks)
+        tui.toggle_setting("show_mascot")
+        assert cover.display and not lib.query_one(EmptyState).display

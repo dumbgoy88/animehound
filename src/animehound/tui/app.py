@@ -26,7 +26,7 @@ from textual.widgets import (Button, DataTable, Footer, Header, Input, Label, Ma
 
 from ..core import App as Core
 from ..termsafe import harden as _harden_terminal
-from .mascot import Megawan
+from .mascot import EmptyState, Megawan, cover_placeholder, update_empty_state
 from .theme import CSS, LAV, MINT, MUTED, PEACH, PINK, RATING_COLORS, SKY
 
 _harden_terminal()   # untrusted names must not carry raw escape sequences to the terminal
@@ -829,6 +829,7 @@ def cover_widget(id_: str):
     if CoverImage is None:
         return Static("", id=id_)
     w = CoverImage(id=id_, classes="cover")
+    w.display = False
     return w
 
 
@@ -849,8 +850,10 @@ def show_cover(pane, widget_id: str, anime_id: int) -> None:
                 return
             try:
                 w = pane.query_one(f"#{widget_id}")
-                w.image = path
-                w.display = bool(path)
+                placeholder = not path and widget_id == "lib-cover"
+                w.set_class(placeholder, "mascot-cover")
+                w.image = cover_placeholder() if placeholder else path
+                w.display = bool(path) or (placeholder and core.settings.show_mascot)
             except Exception:
                 pass
         pane.app.call_from_thread(apply)
@@ -1056,6 +1059,7 @@ class LibraryPane(ListPane):
                          allow_blank=False)
             yield Select(sorts, value=so if so in dict(sorts).values() else "title", id="lib-sort",
                          allow_blank=False)
+        yield EmptyState("U・ᴥ・U  No titles here. Try another filter or scan with S.")
         with Horizontal():
             yield PaneTable(cursor_type="row", zebra_stripes=True)
             yield VerticalScroll(cover_widget("lib-cover"), Static("", id="lib-detail"), id="detail")
@@ -1106,6 +1110,7 @@ class LibraryPane(ListPane):
             except Exception:
                 pass
         self.app.sub_title = f"{len(rows)} library entries"
+        update_empty_state(self)
 
     action_reload = reload
 
@@ -1320,6 +1325,7 @@ class ReviewPane(ListPane):
     show_all = False
 
     def compose(self) -> ComposeResult:
+        yield EmptyState("U・ᴥ・U  Nothing to review. My desk is clear!")
         with Horizontal():
             yield PaneTable(cursor_type="row", zebra_stripes=True)
             yield VerticalScroll(Static("", id="rv-detail"), id="detail")
@@ -1349,6 +1355,7 @@ class ReviewPane(ListPane):
                       key=str(r["id"]))
         self.restore_cursor(saved)
         self.app.sub_title = f"{len(rows)} releases {'(all)' if self.show_all else 'to review'}"
+        update_empty_state(self)
 
     def action_toggle_all(self) -> None:
         self.show_all = not self.show_all
@@ -1782,6 +1789,7 @@ class DiscoverPane(ListPane):
                      "h = hide franchise · m / l = more / less like this · D = download · u = undo[/dim]",
                      classes="bar")
         yield Static("", id="rc-rate-banner")
+        yield EmptyState("U・ᴥ・U  Ready to dig up a recommendation? Press R.")
         with Horizontal():
             yield PaneTable(cursor_type="row", zebra_stripes=True)
             yield VerticalScroll(cover_widget("rc-cover"), Static("", id="rc-detail"), id="detail")
@@ -1870,6 +1878,7 @@ class DiscoverPane(ListPane):
         pend = sum(1 for i in items if i["status"] == "pending")
         self.app.sub_title = (f"run #{self.run_id}: {len(items)} recommendations · {len(items) - pend} decided · "
                               f"{pend} to go")
+        update_empty_state(self)
 
     @on(DataTable.RowHighlighted)
     def detail(self, e: DataTable.RowHighlighted) -> None:

@@ -11,7 +11,7 @@ from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Static
 
-from .theme import LAV, PANEL, PINK
+from .theme import BG, LAV, PANEL, PINK, style_table
 
 ART = Path(__file__).resolve().parents[1] / "assets" / "megawan"
 EMOTE_ALIASES = {"night": "sleep", "offline": "error", "loading": "scanning", "empty": "idle", "organized": "match"}
@@ -35,12 +35,18 @@ LINES = {
 }
 
 
+def _portrait(pose: str, background: str) -> Image.Image:
+    # Half-cell renderers drop transparency. Composite against the pane first.
+    with Image.open(ART / f"face-{pose}.png") as pixels:
+        canvas = Image.new("RGB", pixels.size, background)
+        canvas.paste(pixels, mask=pixels)
+    return canvas
+
+
 @lru_cache(maxsize=24)
 def sprite(pose: str) -> Text:
     """Pack two rows of the rendered portrait into each terminal cell."""
-    with Image.open(ART / f"face-{pose}.png") as pixels:
-        canvas = Image.new("RGB", pixels.size, PANEL)
-        canvas.paste(pixels, mask=pixels)
+    canvas = _portrait(pose, PANEL)
     face = Text(no_wrap=True)
     for y in range(0, canvas.height, 2):
         if y:
@@ -49,6 +55,30 @@ def sprite(pose: str) -> Text:
             top, bottom = (canvas.getpixel((x, row)) for row in (y, y + 1))
             face.append("▀", "#%02x%02x%02x" % top + " on #%02x%02x%02x" % bottom)
     return face
+
+
+@lru_cache(maxsize=1)
+def cover_placeholder():
+    return _portrait("idle", BG)
+
+
+class EmptyState(Static):
+    """A single line above the table, leaving its focus and shortcuts intact."""
+
+    def on_mount(self):
+        # Discover has no initial reload until a recommendation run exists.
+        self.call_after_refresh(self._setup)
+
+    def _setup(self):
+        style_table(self.parent.table)
+        update_empty_state(self.parent)
+
+
+def update_empty_state(pane):
+    empty = not pane.table.row_count
+    pane.set_class(empty, "no-rows")
+    settings = pane.app.core.settings
+    pane.query_one(EmptyState).display = empty and settings.show_mascot and settings.mascot_dialogue
 
 
 class Megawan(Widget, can_focus=False):
@@ -82,6 +112,10 @@ class Megawan(Widget, can_focus=False):
     def apply_settings(self):
         settings = self.app.core.settings
         self.display = settings.show_mascot
+        for remark in self.screen.query(EmptyState):
+            remark.display = remark.parent.has_class("no-rows") and self.display and settings.mascot_dialogue
+        for cover in self.screen.query(".mascot-cover"):
+            cover.display = self.display
         bubble = self.screen.query_one("#speech", Static)
         bubble.display = self.display and settings.mascot_dialogue
         if not bubble.display:
