@@ -121,7 +121,8 @@ class ProviderManager:
         self._configure_http()
         if not self.settings.providers.enabled.get("tmdb", True):
             return None
-        return tmdb.lookup_title(self.http, self._credentials.get("tmdb", {}), title, year)
+        return tmdb.lookup_title(self.http, self._credentials.get("tmdb", {}), title, year,
+                                 adult=not self.settings.limits.tmdb_adult)
 
     def _jobs(self, ids: str, provider: str, now: float, force: bool) -> list[sqlite3.Row]:
         return self.db.query(

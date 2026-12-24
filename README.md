@@ -111,6 +111,7 @@ Run `animehound COMMAND --help` for flags. With no command, `animehound` opens t
 | `doctor` | Check the runtime, catalog, roots, paths, tools, and display. |
 | `setup` | Run interactive first-time configuration and an initial scan. |
 | `catalog update\|info\|search` | Import the offline catalog, inspect its state, or search titles. |
+| `limits [off\|on NAME]` | List everything that can leave results out, and switch it off or on. |
 | `roots list\|add\|remove` | Manage indexed directories and their kinds. |
 | `scan` | Register optional paths and scan them, or scan configured roots. |
 | `review` | List classification candidates, confirm releases, or correct verdicts and matches. |

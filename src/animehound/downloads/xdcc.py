@@ -94,7 +94,7 @@ def register(searcher: XdccSearch) -> None:
 
 
 def search(query: str, engines: list[str] | None = None, http: httpx.Client | None = None,
-           timeout: float = 20) -> tuple[list[XdccPack], dict[str, str]]:
+           timeout: float = 20, *, all_pages: bool = False) -> tuple[list[XdccPack], dict[str, str]]:
     """Search all (or selected) engines. Returns (packs, errors-by-engine)."""
     client = http or httpx.Client(timeout=timeout, follow_redirects=True)
     packs, errors = [], {}
@@ -104,7 +104,8 @@ def search(query: str, engines: list[str] | None = None, http: httpx.Client | No
             if eng is None:
                 continue
             try:
-                packs.extend(eng.search(query, client))
+                more = {"all_pages": True} if all_pages and getattr(eng, "paged", False) else {}
+                packs.extend(eng.search(query, client, **more))
             except Exception as e:  # one engine failing must not hide the others
                 errors[name] = f"{type(e).__name__}: {e}"
     finally:

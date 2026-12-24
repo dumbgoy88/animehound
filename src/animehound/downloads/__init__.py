@@ -95,10 +95,11 @@ class Downloads:
         {site: error} dict for any site that failed; never raises."""
         from concurrent.futures import ThreadPoolExecutor
         sites = self.torrent_sites()
+        find = nyaa.search if self.app.settings.limits.first_page else nyaa.search_wide
         res: list[nyaa.NyaaResult] = []
         errors: dict[str, str] = {}
         with ThreadPoolExecutor(max_workers=len(sites)) as ex:
-            futs = {site: ex.submit(nyaa.search, query, category=cat, filter_=self.cfg.nyaa_filter, site=site)
+            futs = {site: ex.submit(find, query, category=cat, filter_=self.cfg.nyaa_filter, site=site)
                     for site, cat in sites}
             for site, f in futs.items():
                 try:
@@ -212,7 +213,7 @@ class Downloads:
 
     # -- xdcc ------------------------------------------------------------------
     def xdcc_search(self, query: str) -> tuple[list[xdcc.XdccPack], dict[str, str]]:
-        packs, errors = xdcc.search(query)
+        packs, errors = xdcc.search(query, all_pages=not self.app.settings.limits.first_page)
         return packs, errors
 
     def start_xdcc(self, pack: xdcc.XdccPack, anime_id: int | None = None,

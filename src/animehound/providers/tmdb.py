@@ -11,7 +11,8 @@ _ANIMATION = 16
 
 
 def lookup_title(
-    http: ProviderHTTP, creds: dict, title: str, year: int | None = None, kind: str | None = None,
+    http: ProviderHTTP, creds: dict, title: str, year: int | None = None, kind: str | None = None, *,
+    adult: bool = False,
 ) -> dict | None:
     read_token = creds.get("read_token")
     api_key = creds.get("api_key")
@@ -22,7 +23,7 @@ def lookup_title(
         return None
 
     # LIMITS-RESULTS[tmdb-adult]: adult entries in this lookup, which only helps identify files; it never hides anything from you
-    params = {"query": normalized, "include_adult": "false"}
+    params = {"query": normalized, "include_adult": "true" if adult else "false"}
     if year is not None:
         # Multi search does not document date filters, so also check dates locally.
         params.update(year=str(year), first_air_date_year=str(year))
@@ -33,7 +34,7 @@ def lookup_title(
         params["api_key"] = api_key
     response = http.request(
         "tmdb", "GET", f"{URL}/search/multi", params=params, headers=headers,
-        cache_key=f"search:v1:{normalized}:{year or ''}",
+        cache_key=f"search:v1:{normalized}:{year or ''}" + (":adult" if adult else ""),
     )
     results = (response or {}).get("results")
     if not isinstance(results, list):
@@ -42,18 +43,18 @@ def lookup_title(
     kind = kind.lower() if kind else None
     matches = {}
     for item in results:
-        result = _match(item, normalized, year, kind)
+        result = _match(item, normalized, year, kind, adult)
         if result is not None:
             matches[result["media_type"], result["tmdb_id"]] = result
     # A same-title remake or adaptation needs more information to yield evidence.
     return next(iter(matches.values())) if len(matches) == 1 else None
 
 
-def _match(item: dict, normalized: str, year: int | None, kind: str | None) -> dict | None:
+def _match(item: dict, normalized: str, year: int | None, kind: str | None, adult: bool = False) -> dict | None:
     if not isinstance(item, dict):
         return None
     media_type = item.get("media_type")
-    if media_type not in ("tv", "movie") or (kind and media_type != kind) or item.get("adult"):
+    if media_type not in ("tv", "movie") or (kind and media_type != kind) or (item.get("adult") and not adult):
         return None
     if media_type == "tv":
         title, original, date = item.get("name"), item.get("original_name"), item.get("first_air_date")

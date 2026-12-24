@@ -103,6 +103,32 @@ def cmd_catalog(app: App, a) -> int:
     return 0
 
 
+def cmd_limits(app: App, a) -> int:
+    """List or switch everything that can leave results out (limits.py, LIMITS.md)."""
+    from ..limits import BY_NAME, LIMITS, state, switch
+    if a.action != "list":
+        names = [x.name for x in LIMITS if x.off] if a.names == ["all"] else a.names
+        unknown = [n for n in names if n not in BY_NAME]
+        if unknown or not names:
+            err.print(f"which one? {', '.join(unknown) + ' is not a limit. ' if unknown else ''}See: animehound limits", markup=False)
+            return 2
+        for n in names:
+            if switch(app.settings, n, a.action == "on"):
+                con.print(f"{n}: {a.action}")
+            else:
+                err.print(f"{n} has no switch: {BY_NAME[n].fixed}", markup=False)
+        app.save_settings()
+        return 0
+    t = Table("limit", "now", "leaves out")
+    colors = {"on": "yellow", "off": "green", "custom": "cyan"}
+    for x in LIMITS:
+        s = state(app.settings, x)
+        t.add_row(x.name, f"[{colors.get(s, 'dim')}]{s}[/]", x.what + (f" ({x.fixed})" if x.fixed else ""))
+    con.print(t)
+    con.print("turn one off with: animehound limits off NAME   (or: off all, on NAME)")
+    return 0
+
+
 def cmd_roots(app: App, a) -> int:
     sc = app.scanner()
     if a.action == "add":
@@ -836,6 +862,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--file", help="import from a local anime-offline-database JSON instead of downloading")
     s.set_defaults(fn=cmd_catalog)
 
+    s = sub.add_parser("limits", help="everything that can leave results out, and switches for it")
+    s.add_argument("action", choices=["list", "off", "on"], nargs="?", default="list")
+    s.add_argument("names", nargs="*", metavar="NAME", help="limit names, or: all")
+    s.set_defaults(fn=cmd_limits)
+
     s = sub.add_parser("roots", help="manage library roots")
     s.add_argument("action", choices=["list", "add", "remove"], nargs="?", default="list")
     s.add_argument("paths", nargs="*")
@@ -1085,6 +1116,9 @@ def main(argv: list[str] | None = None) -> int:
             return gui_main()
         parser.print_help()
         return 0
+    if not app.settings.limits.list_length and getattr(a, "limit", None) and a.cmd != "enrich" \
+            and not any(x == "--limit" or x.startswith("--limit=") for x in (argv if argv is not None else sys.argv[1:])):
+        a.limit = 1_000_000
     try:
         return a.fn(app, a) or 0
     except KeyboardInterrupt:

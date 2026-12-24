@@ -334,7 +334,7 @@ def test_sukebei_parse_uses_its_own_namespace():
 def test_torrent_search_merges_sites(monkeypatch):
     from types import SimpleNamespace
 
-    from animehound.config import DownloadSettings
+    from animehound.config import DownloadSettings, LimitSettings
     from animehound.downloads import Downloads
 
     calls = []
@@ -346,7 +346,7 @@ def test_torrent_search_merges_sites(monkeypatch):
         return nyaa.parse_rss(RSS)
 
     monkeypatch.setattr(nyaa, "search", fake)
-    d = Downloads(SimpleNamespace(settings=SimpleNamespace(downloads=DownloadSettings())))
+    d = Downloads(SimpleNamespace(settings=SimpleNamespace(downloads=DownloadSettings(), limits=LimitSettings())))
     res, errs = d.nyaa_search_all("x")
     assert sorted(calls) == [("nyaa", "1_2"), ("sukebei", "1_1")] and not errs
     assert [r.site for r in res] == ["sukebei", "nyaa"]          # best-seeded first

@@ -101,7 +101,7 @@ class TitleMatcher:
                 continue
             lo = loose_title(cand)
             cand_penalty = 0.03 * ci  # later candidates are less trustworthy
-            for aid in self._retrieve(n):
+            for aid in self._retrieve(n, max(40, limit)):
                 best, best_t = 0.0, ""
                 for title, tn, tl in self._titles(aid):
                     if tn == n:

@@ -90,13 +90,22 @@ def _objects(parent: object, key: str):
 
 class XdccRocks:
     name = "xdcc.rocks"
+    paged = True
 
-    def search(self, query: str, http: httpx.Client) -> list[XdccPack]:
-        # LIMITS-RESULTS[first-page]: only the first page of xdcc.rocks
-        response = _get(http, self.name, "https://xdcc.rocks/search/",
-                        {"searchword": query, "page": "1"})
+    def search(self, query: str, http: httpx.Client, all_pages: bool = False) -> list[XdccPack]:
+        packs, page = [], 1
+        while True:
+            # LIMITS-RESULTS[first-page]: only the first page of xdcc.rocks
+            data = _get(http, self.name, "https://xdcc.rocks/search/", {"searchword": query, "page": str(page)}).json()
+            packs += self._read(data)
+            last = data.get("maxpages") if isinstance(data, dict) else 0
+            page += 1
+            if not all_pages or type(last) is not int or page > min(last, 50):
+                return packs
+
+    def _read(self, data: object) -> list[XdccPack]:
         packs = []
-        for server in _objects(response.json(), "results"):
+        for server in _objects(data, "results"):
             host = _host(server.get("serverhost")) or _host(server.get("servername"))
             for channel in _objects(server, "channels"):
                 for bot in _objects(channel, "bots"):

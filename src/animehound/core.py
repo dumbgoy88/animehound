@@ -78,7 +78,7 @@ class App:
     @cached_property
     def library(self):
         from .library import Library
-        return Library(self.db)
+        return Library(self.db, self.settings.limits)
 
     def scanner(self):
         from .scanner import Scanner
@@ -94,7 +94,7 @@ class App:
 
     def recommender(self):
         from .recommend.engine import Recommender
-        return Recommender(self.db, self.settings.classification)
+        return Recommender(self.db, self.settings.classification, limits=self.settings.limits)
 
     def catalog_ready(self) -> bool:
         return bool(self.db.scalar("SELECT count(*) FROM anime"))

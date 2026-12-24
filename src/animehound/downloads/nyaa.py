@@ -20,6 +20,7 @@ TRACKERS = ["http://nyaa.tracker.wf:7777/announce", "udp://open.stealth.si:80/an
             "udp://tracker.opentrackr.org:1337/announce", "udp://exodus.desync.com:6969/announce",
             "udp://tracker.torrent.eu.org:451/announce"]
 _UNITS = {"B": 1, "KiB": 1024, "MiB": 1024 ** 2, "GiB": 1024 ** 3, "TiB": 1024 ** 4}
+PAGE = 75          # results per feed
 _last_request: dict[str, float] = {}
 
 
@@ -99,6 +100,27 @@ def search(query: str, *, category: str = "1_2", filter_: int = 0, http: httpx.C
     finally:
         if http is None:
             client.close()
+
+
+# the feed has no pages, but it can be asked for one subcategory and for trusted or original uploads only
+_PARTS = {"nyaa": {"1_0": ("1_1", "1_2", "1_3", "1_4"), "0_0": ("1_0", "1_2", "1_3", "1_4", "2_0", "3_0", "4_0", "5_0", "6_0")},
+          "sukebei": {"1_0": ("1_1", "1_2", "1_3", "1_4", "1_5"), "0_0": ("1_0", "1_1", "2_0")}}
+
+
+def search_wide(query: str, *, category: str = "1_2", filter_: int = 0, http: httpx.Client | None = None,
+                timeout: float = 20, site: str = "nyaa") -> list[NyaaResult]:
+    """More than one page's worth: the same search in narrower slices, merged. The feed always returns the newest
+    75 matches, so a slice reaches releases the plain search never shows. One request a second."""
+    out: dict[str, NyaaResult] = {}
+    slices = [(category, f) for f in {0: (0, 2, 1), 1: (1, 2)}.get(filter_, (filter_,))]
+    slices += [(part, filter_) for part in _PARTS[site].get(category, ())]
+    for k, (cat, f) in enumerate(slices):
+        got = search(query, category=cat, filter_=f, http=http, timeout=timeout, site=site)
+        for r in got:
+            out.setdefault(r.info_hash, r)
+        if k == 0 and len(got) < PAGE:
+            break          # everything fitted on the first page
+    return list(out.values())
 
 
 def default_query(title: str, resolution: str | None = None) -> str:

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Iterable, Sequence
 
 from ..catalog.normalize import norm_tag, norm_title
+from ..config import LimitSettings
 from ..db import Database, jdump, jload
 
 WATCH_STATUSES = ("watching", "completed", "on_hold", "dropped", "plan_to_watch")
@@ -78,8 +79,15 @@ class EntryFilter:
 
 
 class Library:
-    def __init__(self, db: Database):
+    def __init__(self, db: Database, limits: LimitSettings | None = None):
         self.db = db
+        self.limits = limits or LimitSettings()
+
+    @property
+    def _entry_sql(self) -> str:
+        """ENTRY_SQL, with uncertain matches as well when the not-anime limit is off."""
+        return ENTRY_SQL if self.limits.not_anime else ENTRY_SQL.replace("('anime','probable')",
+                                                                         "('anime','probable','uncertain')")
 
     # ------------------------------------------------------------------ entries
     def entries(self, f: EntryFilter | None = None) -> list[dict]:
@@ -119,7 +127,7 @@ class Library:
                  "rating": "e.rating DESC NULLS LAST, e.title", "added": "e.added DESC NULLS LAST",
                  "score": "e.score DESC NULLS LAST", "size": "e.bytes DESC NULLS LAST, e.title COLLATE NOCASE",
                  }.get(f.sort, "e.title COLLATE NOCASE")
-        sql = f"SELECT * FROM ({ENTRY_SQL}) e"
+        sql = f"SELECT * FROM ({self._entry_sql}) e"
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += f" ORDER BY {order}"
@@ -128,7 +136,7 @@ class Library:
         return [dict(r) for r in self.db.query(sql, params)]
 
     def entry(self, anime_id: int) -> dict | None:
-        r = self.db.one(f"SELECT * FROM ({ENTRY_SQL}) e WHERE e.id=?", (anime_id,))
+        r = self.db.one(f"SELECT * FROM ({self._entry_sql}) e WHERE e.id=?", (anime_id,))
         if r is None:
             r = self.db.one("SELECT a.*, 0 AS owned FROM anime a WHERE id=?", (anime_id,))
         return dict(r) if r else None
@@ -510,6 +518,8 @@ class Library:
     # ------------------------------------------------------------ catalog search
     # LIMITS-RESULTS[list-length]: the closest matches only (20, or 25 to 40 where a screen asks for more)
     def search_catalog(self, text: str, limit: int = 20) -> list[dict]:
+        if not self.limits.list_length and limit > 1:        # 1 = "the title that is meant", not a list
+            limit = 1000
         from ..catalog.match import TitleMatcher
         from ..parsing import ParsedRelease
         m = TitleMatcher(self.db)

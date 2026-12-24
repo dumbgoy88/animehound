@@ -93,6 +93,14 @@ def _shelve(items: list[dict], name: str, reason: str) -> list[dict]:
     return items
 
 
+def _pool_size(rec: Recommender) -> int:
+    return 600 if rec.limits.shelf_pool else 2000
+
+
+def _shortest(rec: Recommender) -> int:
+    return 3 if rec.limits.shelf_pool else 1
+
+
 def _fill(shelves: list[tuple[str, str, Callable[[dict], bool]]], pool: list[dict], per: int,
           total: int, rng, min_size: int = 3) -> list[dict]:
     """Give each shelf its best unused candidates; drop shelves that come out too short."""
@@ -193,7 +201,7 @@ def _pick(rng, xs: list, k: int) -> list:
 def _shelves(rec: Recommender, p: RecParams, model: TasteModel, rng) -> tuple[list[dict], str | None]:
     F = rec.F
     per = _per_shelf(p.count)
-    pool = _pool(rec, p, model, max(500, p.count * 8))
+    pool = _pool(rec, p, model, max(_pool_size(rec), p.count * 8))
     if not pool:
         return [], "Nothing to recommend yet: rate a few anime in the Library first (r then a digit)."
     personal: list[tuple[str, str, Callable]] = []
@@ -257,7 +265,7 @@ def _shelves(rec: Recommender, p: RecParams, model: TasteModel, rng) -> tuple[li
         if general:
             order.append(general.pop(0))
     order.append(("More for you", "", lambda it: True))
-    items = _fill(order, pool, per, p.count, rng)
+    items = _fill(order, pool, per, p.count, rng, _shortest(rec))
     note = None
     if model.n_positive < 10:
         note = (f"Your taste profile has only {model.n_positive} liked title(s). Rate more anime (Library: r then "
@@ -307,7 +315,7 @@ def _time_machine(rec: Recommender, p: RecParams, model: TasteModel, rng) -> tup
 def _taste_gaps(rec: Recommender, p: RecParams, model: TasteModel, rng) -> tuple[list[dict], str | None]:
     F = rec.F
     per = _per_shelf(p.count)
-    pool = _pool(rec, p, model, max(600, p.count * 8), novelty=1.0, include_franchise_installments=False,
+    pool = _pool(rec, p, model, max(_pool_size(rec), p.count * 8), novelty=1.0, include_franchise_installments=False,
                  weights={**p.weights, "tag_affinity": 0.25, "similar_liked": 0.5, "community": 1.5,
                           "reception": 0.7, "cluster": 0.0})
     if not pool:
@@ -376,7 +384,7 @@ def _taste_gaps(rec: Recommender, p: RecParams, model: TasteModel, rng) -> tuple
     total_support = float(rank_w.sum()) or 1.0
     gaps = [(w / total_support, n, r, f) for w, n, r, f in gaps]
     chosen = _pick(rng, gaps[:24], max(4, p.count // per + 2))
-    items = _fill([(n, r, f) for _, n, r, f in chosen], pool, per, p.count, rng)
+    items = _fill([(n, r, f) for _, n, r, f in chosen], pool, per, p.count, rng, _shortest(rec))
     note = None if items else ("No clear gaps found: either you've watched widely, or the taste profile is still thin "
                                "(rate more anime, or try seen_sweep).")
     return items, note
@@ -389,9 +397,10 @@ def _seen_sweep(rec: Recommender, p: RecParams, model: TasteModel, rng) -> tuple
     F = rec.F
     st = rec._state_sets()
     skip = st["watched"] | st["rated"] | st["decided"] | st["owned"] | st["not_interested"]
-    ok = rec._origin_ok() & (p.include_adult | ~F.adult) & np.isin(F.fmt, [FORMATS.index("TV"), FORMATS.index("MOVIE"),
-                                                      FORMATS.index("ONA")])
-    if F.duplicate is not None:
+    ok = rec._origin_ok() & (p.include_adult | ~F.adult)
+    if rec.limits.sweep:
+        ok &= np.isin(F.fmt, [FORMATS.index("TV"), FORMATS.index("MOVIE"), FORMATS.index("ONA")])
+    if F.duplicate is not None and rec.limits.duplicates:
         ok &= ~F.duplicate
     if p.decades:
         dm = np.zeros(F.n, dtype=bool)
@@ -412,7 +421,7 @@ def _seen_sweep(rec: Recommender, p: RecParams, model: TasteModel, rng) -> tuple
         i = int(i)
         if not ok[i] or int(F.ids[i]) in skip:
             continue
-        fr = int(F.franchise[i])
+        fr = int(F.franchise[i]) if rec.limits.sweep else 0
         if fr and fr in fr_seen:
             continue
         if fr:

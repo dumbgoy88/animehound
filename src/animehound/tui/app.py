@@ -77,6 +77,8 @@ Modes: **shelves** (rows: because you liked…, studios, themes, movie night, sh
 `enter` on a result gets it (asks first) · `ctrl+f` back to the search box · dimmed rows are ones you already have
 Torrents picked while the client is closed wait in `ctrl+d` and go out once it's reachable · there: `a` send all waiting, `r` send selected again, `c` remove
 
+**What can leave results out**: `ctrl+p` and type *limit* to see and switch each limit; `animehound limits` lists them all, LIMITS.md explains them
+
 Scores are heuristic match scores, not probabilities.
 """
 
@@ -2284,6 +2286,21 @@ class AnimeHoundTUI(App):
             state = "on" if getattr(st, attr) else "off"
             yield SystemCommand(f"{label}: {state} → turn {'off' if state == 'on' else 'on'}", help_,
                                 lambda a=attr: self.toggle_setting(a))
+        from ..limits import LIMITS, state
+        for x in LIMITS:
+            if x.off:
+                off = state(st, x) == "off"
+                yield SystemCommand(f"Limit {x.name}: {'off → turn on' if off else 'on → turn off'}", f"leaves out {x.what}",
+                                    lambda n=x.name: self.toggle_limit(n))
+
+    def toggle_limit(self, name: str) -> None:
+        """Command palette: switch one of the limits in LIMITS.md."""
+        from ..limits import BY_NAME, state, switch
+        on = state(self.core.settings, BY_NAME[name]) == "off"
+        switch(self.core.settings, name, on)
+        self.core.save_settings()
+        self.notify(f"left out again: {BY_NAME[name].what}" if on else f"no longer left out: {BY_NAME[name].what}",
+                    title=f"Limit {name}: {'on' if on else 'off'}", timeout=6)
 
     def toggle_setting(self, attr: str) -> None:
         st = self.core.settings

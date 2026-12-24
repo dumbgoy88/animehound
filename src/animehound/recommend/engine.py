@@ -19,7 +19,7 @@ import numpy as np
 import scipy.sparse as sp
 from pydantic import BaseModel, Field
 
-from ..config import ClassificationPolicy
+from ..config import ClassificationPolicy, LimitSettings
 from ..db import Database, jdump, jload
 from .features import FORMATS, Features, load_features
 from .profile import (TasteModel, build_model, cluster_tastes, profile_vector, save_auto_profiles,
@@ -134,8 +134,9 @@ def _minmax(v: np.ndarray, mask: np.ndarray) -> np.ndarray:
 
 
 class Recommender:
-    def __init__(self, db: Database, policy: ClassificationPolicy | None = None):
+    def __init__(self, db: Database, policy: ClassificationPolicy | None = None, *, limits: LimitSettings | None = None):
         self.db = db
+        self.limits = limits or LimitSettings()
         self.policy = policy or ClassificationPolicy()
         self.F: Features = load_features(db)
 
@@ -171,6 +172,17 @@ class Recommender:
                 ok.append(pol.include_coproductions)
         return np.array(ok)
 
+    def _switched_off(self, p: RecParams) -> RecParams:
+        """The request without the limits you turned off (limits.py)."""
+        on, change = self.limits, {}
+        if not on.evidence:
+            change["require_evidence"] = False
+        if not on.one_per_franchise:
+            change["franchise_dedupe"] = False
+        if not on.music:
+            change["exclude_formats"] = [f for f in p.exclude_formats if f != "MUSIC"]
+        return p.model_copy(update=change) if change else p
+
     # ------------------------------------------------------------------- run
     def run(self, p: RecParams, *, model: TasteModel | None = None, save: bool = True) -> RecResult:
         F = self.F
@@ -178,6 +190,7 @@ class Recommender:
         seed = p.seed if p.seed is not None else int(time.time()) % 100000
         rng = np.random.default_rng(seed)
         model = model or build_model(self.db, F)
+        p = self._switched_off(p)
         from .discover import SPECIAL_MODES, run_special
         if p.mode in SPECIAL_MODES:
             return run_special(self, p, model, seed, save)
@@ -205,12 +218,13 @@ class Recommender:
         # LIMITS-RESULTS[origin]: see _origin_ok
         drop("non-Japanese origin (policy)", ~self._origin_ok())
         # LIMITS-RESULTS[duplicates]: the thinner of two catalog entries for one title
-        if F.duplicate is not None:
+        if F.duplicate is not None and self.limits.duplicates:
             drop("duplicate catalog entry", F.duplicate)
         if not p.include_adult:
             drop("adult", F.adult)
         # LIMITS-RESULTS[unreleased]: titles the catalog lists as not out yet
-        drop("unreleased", np.array([s == "UPCOMING" for s in F.status]))
+        if self.limits.unreleased:
+            drop("unreleased", np.array([s == "UPCOMING" for s in F.status]))
         # LIMITS-RESULTS[your-decisions]: what you rejected, hid or excluded yourself
         drop("rejected / marked non-anime", idmask(st["rejected"] | st["not_interested"]))
         drop("hidden franchise", np.isin(F.franchise, list(st["hidden_fr"] | set(p.exclude_franchises))))
@@ -225,7 +239,7 @@ class Recommender:
         if p.mode == "rediscover":
             drop("not owned", ~owned_m)
             drop("already watched", watched_m | idmask(st["rated"]))
-        else:
+        elif self.limits.already_known or p.mode == "complete":
             drop("already watched / rated", watched_m | idmask(st["rated"]))
             drop("already decided in review", idmask(st["decided"] - st["planned"]))
             if not p.include_owned_unwatched:

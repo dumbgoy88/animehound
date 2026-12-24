@@ -170,6 +170,22 @@ class DownloadSettings(BaseModel):
     search_mode: Literal["both", "nyaa", "xdcc"] = "both"   # Search tab / Get dialog sources (ctrl+t cycles)
 
 
+class LimitSettings(BaseModel):
+    """Switches for limits.py and LIMITS.md: true = the limit is on, false = nothing is left out by it."""
+    first_page: bool = True
+    unreleased: bool = True
+    duplicates: bool = True
+    already_known: bool = True
+    evidence: bool = True
+    one_per_franchise: bool = True
+    music: bool = True
+    shelf_pool: bool = True
+    sweep: bool = True
+    not_anime: bool = True
+    list_length: bool = True
+    tmdb_adult: bool = True
+
+
 class PlayerSettings(BaseModel):
     command: list[str] = Field(default_factory=lambda: ["mpv", "--"])
 
@@ -192,6 +208,7 @@ class Settings(BaseModel):
     providers: ProviderSettings = Field(default_factory=ProviderSettings)
     player: PlayerSettings = Field(default_factory=PlayerSettings)
     downloads: DownloadSettings = Field(default_factory=DownloadSettings)
+    limits: LimitSettings = Field(default_factory=LimitSettings)
     ai: AISettings = Field(default_factory=AISettings)
     external_links: dict[str, str] = Field(default_factory=lambda: {
         "MyAnimeList search": "https://myanimelist.net/anime.php?q={title_q}",
