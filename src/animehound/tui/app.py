@@ -2402,19 +2402,28 @@ class MangaScreen(Screen):
     def action_show(self, tab: str) -> None:
         self.query_one(TabbedContent).active = tab
 
+    _busy = ""          # what is running in the background; a second one would only get in its way
+
+    def _start(self, what: str) -> bool:
+        if self._busy:
+            self.app.notify(f"still {self._busy}…", timeout=4)
+            return False
+        self._busy = what
+        return True
+
     def action_import_backup(self) -> None:
         if not self.medium_core.catalog_ready():
             self.app.notify("the catalog comes first: press C", severity="warning")
             return
 
         def go(path: str | None) -> None:
-            if path and path.strip():
+            if path and path.strip() and self._start("importing a backup"):
                 self.app.notify("reading the backup…", timeout=3)
                 self._import(path.strip().strip("'\""))
         self.app.push_screen(Prompt("Path of a Mihon / Tachiyomi / Suwayomi backup (.tachibk). It is only read.",
                                     self.medium_core.db.kv_get("manga.backup_path") or "~/"), go)
 
-    @work(thread=True, exclusive=True, group="manga")
+    @work(thread=True, group="manga")
     def _import(self, path: str) -> None:
         from ..manga.backup import import_reading, read_backup
         core = Core(paths=self.app.core.paths, recover=False, medium="manga")
@@ -2426,6 +2435,7 @@ class MangaScreen(Screen):
             return
         finally:
             core.db.close()
+            self._busy = ""
         missed = r["unmatched"]
         msg = f"{r['series']} series on your reading list"
         if missed:
@@ -2438,8 +2448,13 @@ class MangaScreen(Screen):
         self.query_one(LibraryPane).reload()
         self.query_one(DiscoverPane).action_run()
 
-    @work(thread=True, exclusive=True, group="manga")
     def action_catalog(self) -> None:
+        if self._start("updating the manga catalog"):
+            self.app.notify("updating the manga catalog; this takes a minute or two, and you can keep using the app", timeout=8)
+            self._run_catalog()
+
+    @work(thread=True, group="manga")
+    def _run_catalog(self) -> None:
         from ..manga.catalog import download_dump, import_dump
         say = lambda m: self.app.call_from_thread(self._progress, m)  # noqa: E731
         core = Core(paths=self.app.core.paths, recover=False, medium="manga")
@@ -2457,11 +2472,13 @@ class MangaScreen(Screen):
             path.unlink(missing_ok=True)      # 600 MB that is not needed again
         except Exception as e:  # noqa: BLE001 - reported, never fatal
             _log.exception("manga catalog update failed")
-            self.app.call_from_thread(self.app.notify, f"manga catalog update failed: {e}", severity="error", timeout=12)
+            self.app.call_from_thread(self.app.notify, f"{e}\n\nPress C to try again.",
+                                      title="The manga catalog could not be updated", severity="error", timeout=15)
             self.app.call_from_thread(self.refresh_setup)
             return
         finally:
             core.db.close()
+            self._busy = ""
         self.app.call_from_thread(self._catalog_done, st["series"], date)
 
     def _progress(self, text: str) -> None:
@@ -2900,18 +2917,40 @@ class AnimeHoundTUI(App):
             except Exception:  # noqa: BLE001 - a pane that can't refresh just shows old data
                 pass
 
-    @work(thread=True, exclusive=True, group="bg")
+    _catalog_running = False
+
     def action_catalog(self) -> None:
+        """C: update the anime catalog in the background. A second press only says that it is running."""
+        if self._catalog_running:
+            self.notify("the catalog is already being updated — progress is shown in the title bar", timeout=4)
+            return
+        self._catalog_running = True
+        self.notify("updating the anime catalog; this takes about a minute, and you can keep using the app", timeout=8)
+        self.log_line("updating the anime catalog…")
+        self._run_catalog()
+
+    @work(thread=True, group="catalog")
+    def _run_catalog(self) -> None:
         core = Core(paths=self.core.paths, recover=False)
-        self.call_from_thread(self.log_line, "downloading + importing offline catalog…")
         try:
-            st = core.update_catalog()
-            self.call_from_thread(self.log_line, f"[green]catalog imported[/]: {st}")
-        except Exception as e:
-            self.call_from_thread(self.log_line, f"[red]catalog import failed: {_e(e)}[/]")
+            st = core.update_catalog(say=lambda text: self.call_from_thread(setattr, self, "title", f"AnimeHound · {text}"))
+            date = core.db.kv_get("catalog.offline_db.last_update") or "?"
+        except Exception as e:  # noqa: BLE001 - reported, never fatal
+            _log.exception("catalog update failed")
+            self.call_from_thread(self.log_line, f"[red]the catalog could not be updated: {_e(e)}[/]")
+            self.call_from_thread(self.notify, f"{e}\n\nPress C to try again.", title="The catalog could not be updated",
+                                  severity="error", timeout=15)
+            return
         finally:
             core.db.close()
-        self.call_from_thread(self.query_one(Dashboard).refresh_stats, self.core)
+            self._catalog_running = False
+            self.call_from_thread(setattr, self, "title", self.TITLE)
+        msg = f"{st['inserted']:,} new anime; the catalog is from {date}"
+        if st.get("details_error"):
+            msg += f". Synopses and fan recommendations could not be added: {st['details_error']}"
+        self.call_from_thread(self.log_line, f"[green]catalog updated:[/] {_e(msg)}")
+        self.call_from_thread(self.notify, msg, title="Catalog updated", timeout=12)
+        self.call_from_thread(self._after_scan)
 
 
 def main() -> int:

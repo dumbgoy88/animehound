@@ -137,22 +137,39 @@ class App:
             return None
         return self.update_catalog(progress)
 
-    def update_catalog(self, progress=None, source: str | None = None) -> dict:
-        from .catalog.importer import download_offline_db, import_offline_db
+    def update_catalog(self, progress=None, source: str | None = None, say=None) -> dict:
+        """Download and import the anime catalog and its details. ``say(text)`` hears about every step."""
         from pathlib import Path
-        path = Path(source) if source else download_offline_db(self.paths.catalog_cache)
-        stats = import_offline_db(self.db, path, progress=progress)
+
+        from .catalog.importer import download_offline_db, import_offline_db, recompute_derived
+        say = say or (lambda _text: None)
+
+        def percent(what: str):
+            return lambda done, total: say(f"{what} {done * 100 // total}%" if total else what)
+        say("downloading the catalog")
+        path = Path(source) if source else download_offline_db(self.paths.catalog_cache, progress=percent("downloading the catalog"))
+        reading = percent("reading the catalog")
+
+        def step(i: int, n: int) -> None:
+            reading(i, n)
+            if progress:
+                progress(i, n)
+        stats = import_offline_db(self.db, path, progress=step, derive=False)
         try:
-            stats["details"] = self.update_details()
+            say("adding synopses, popularity and fan recommendations")
+            stats["details"] = self.update_details(derive=False)
         except Exception as e:  # noqa: BLE001 - synopses and fan data are extras: the catalog itself is in
             logging.getLogger("animehound.catalog").warning("catalog details not updated: %s", e)
             stats["details_error"] = str(e)
+        say("grouping franchises")
+        recompute_derived(self.db)
         if self.db.scalar("SELECT count(*) FROM releases"):
+            say("checking your releases against it")
             self.scanner().reclassify()
         return stats
 
 
-    def update_details(self, folder: str | None = None, progress=None) -> dict:
+    def update_details(self, folder: str | None = None, progress=None, derive: bool = True) -> dict:
         """Synopses, real popularity, staff and fan recommendations for the whole catalog (one public
         dump, the same for everybody)."""
         from pathlib import Path
@@ -161,7 +178,7 @@ class App:
         src = Path(folder) if folder else self.paths.cache_dir / "details"
         if folder is None:
             download(src)
-        return import_details(self.db, src, progress)
+        return import_details(self.db, src, progress, derive=derive)
 
 
 def env_display_available() -> bool:

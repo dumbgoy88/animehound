@@ -27,6 +27,7 @@ from ..catalog.details import clean_synopsis
 from ..catalog.normalize import norm_tag, norm_title
 from ..config import LimitSettings
 from ..db import Database
+from ..fetch import private_file, save
 from ..recommend.safety import CHILD_CAST_TAGS, CHILD_CHARACTER_TAGS
 
 log = logging.getLogger("animehound.manga")
@@ -80,22 +81,17 @@ def download_dump(dest: Path, progress: Callable[[int, int], None] | None = None
         out, stamp = dest / "series.sqlite", dest / "series.date"
         if out.exists() and stamp.exists() and stamp.read_text().strip() == str(day["date"]):
             return out, str(day["date"])
-        part, digest, done = dest / (name + ".part"), hashlib.sha256(), 0
-        with client.stream("GET", FILES + name) as resp, part.open("wb") as fh:
-            resp.raise_for_status()
-            for chunk in resp.iter_bytes(1 << 20):
-                done += len(chunk)
-                if done > MAX_ARCHIVE:
-                    raise ValueError("the MangaBaka download is larger than announced")
-                digest.update(chunk)
-                fh.write(chunk)
-                if progress:
-                    progress(done, size)
-        if digest.hexdigest() != want:
-            part.unlink()
-            raise ValueError("the MangaBaka download is damaged (checksum mismatch); try again")
-        _extract(part, out)
-        part.unlink()
+        archive = dest / name
+        with private_file(archive) as fh:
+            with client.stream("GET", FILES + name) as resp:
+                save(resp, fh, most=MAX_ARCHIVE, name="the manga catalog",
+                     progress=(lambda done, _total: progress(done, size)) if progress else None)
+            fh.flush()
+            with open(fh.name, "rb") as again:
+                if hashlib.file_digest(again, "sha256").hexdigest() != want:
+                    raise ValueError("the MangaBaka download is damaged (checksum mismatch); try again")
+        _extract(archive, out)
+        archive.unlink(missing_ok=True)
         stamp.write_text(str(day["date"]))
         return out, str(day["date"])
     finally:
@@ -105,15 +101,13 @@ def download_dump(dest: Path, progress: Callable[[int, int], None] | None = None
 
 def _extract(archive: Path, out: Path) -> None:
     """Copy the one database out of the archive; member paths are never used."""
-    tmp = out.with_suffix(".part")
     with tarfile.open(archive, "r:zst") as tar:
         for m in tar:
             if m.isreg() and Path(m.name).name == "series.sqlite" and m.size <= MAX_DATABASE:
                 src = tar.extractfile(m)
-                with tmp.open("wb") as fh:
+                with private_file(out) as fh:
                     while chunk := src.read(1 << 22):
                         fh.write(chunk)
-                tmp.replace(out)
                 return
     raise ValueError("no series database in the MangaBaka archive")
 

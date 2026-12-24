@@ -23,12 +23,15 @@ from typing import Any, Callable, Iterable
 import httpx
 
 from ..db import Database
+from ..fetch import private_file, save
 from .normalize import (GENRE_TAGS, fold, norm_tag, norm_title, origin_from_tags)
 
 # manami-project archived the original in July 2026 (last release 2026-27). This continuation was seeded from
 # that release, keeps its format and licence, and publishes weekly.
 AOD_URL = ("https://github.com/cedya77/anime-offline-database/releases/latest/"
            "download/anime-offline-database-minified.json")
+
+MAX_DOWNLOAD = 500 * 1024 * 1024
 
 _SOURCE_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("anidb", re.compile(r"anidb\.net/anime/(\d+)")),
@@ -54,22 +57,18 @@ def parse_source(url: str) -> tuple[str, str] | None:
 
 
 def download_offline_db(dest_dir: Path, *, timeout: float = 120.0,
-                        progress: Callable[[int, int | None], None] | None = None) -> Path:
-    dest_dir.mkdir(parents=True, exist_ok=True)
+                        progress: Callable[[int, int | None], None] | None = None,
+                        client: httpx.Client | None = None) -> Path:
     dest = dest_dir / "anime-offline-database-minified.json"
-    tmp = dest.with_suffix(".part")
-    with httpx.stream("GET", AOD_URL, follow_redirects=True, timeout=timeout,
-                      headers={"User-Agent": "AnimeHound/0.1 (local catalog import)"}) as r:
-        r.raise_for_status()
-        total = int(r.headers.get("content-length") or 0) or None
-        done = 0
-        with tmp.open("wb") as fh:
-            for chunk in r.iter_bytes(1 << 20):
-                fh.write(chunk)
-                done += len(chunk)
-                if progress:
-                    progress(done, total)
-    tmp.replace(dest)
+    own = client is None
+    client = client or httpx.Client(follow_redirects=True, timeout=timeout,
+                                    headers={"User-Agent": "AnimeHound/0.1 (local catalog import)"})
+    try:
+        with private_file(dest) as fh, client.stream("GET", AOD_URL) as r:
+            save(r, fh, most=MAX_DOWNLOAD, name="the anime catalog", progress=progress)
+    finally:
+        if own:
+            client.close()
     return dest
 
 
@@ -118,131 +117,145 @@ def _japanese_title(synonyms: Iterable[str]) -> str | None:
 log = logging.getLogger("animehound.catalog")
 
 
+def _prepare(e: dict[str, Any]) -> dict[str, Any]:
+    """Everything about one entry that can be worked out without the database."""
+    season, dur = e.get("animeSeason") or {}, e.get("duration") or {}
+    tag_list = [norm_tag(t) for t in e.get("tags", [])]
+    country, _co = origin_from_tags(e.get("tags", []))
+    synonyms = e.get("synonyms", [])
+    jp = _japanese_title(synonyms)
+    kinds = {e["title"]: "main"}
+    for s in synonyms:
+        kinds.setdefault(s, "japanese" if s == jp else "synonym")
+    return {
+        "ids": [p for p in (parse_source(u) for u in e.get("sources", [])) if p],
+        "row": dict(
+            title=e["title"], title_japanese=jp, format=e.get("type") or "UNKNOWN",
+            episodes=e.get("episodes") or None, status=e.get("status"),
+            year=season.get("year"), season=season.get("season"),
+            duration_s=dur.get("value") if dur.get("unit") == "SECONDS" else None,
+            picture_url=e.get("picture"), thumbnail_url=e.get("thumbnail"),
+            origin_country=country, score=(e.get("score") or {}).get("arithmeticMean"),
+            is_adult=int(bool({"hentai", "pornography", "explicit sex"} & set(tag_list)))),
+        "titles": [(t, n, kind) for t, kind in kinds.items() if (n := norm_title(t))],
+        "tags": set(tag_list), "studios": e.get("studios", []), "producers": e.get("producers", []),
+        "sources": e.get("sources", []), "related": e.get("relatedAnime", []),
+    }
+
+
 def import_offline_db(db: Database, source: Path | dict,
-                      progress: Callable[[int, int], None] | None = None) -> dict[str, int]:
+                      progress: Callable[[int, int], None] | None = None, *, derive: bool = True) -> dict[str, int]:
+    """Import or update the catalog, all or nothing. The slow part comes first and needs no lock, so the
+    app can keep saving ratings meanwhile. ``derive=False``: the caller runs recompute_derived itself."""
     data = source if isinstance(source, dict) else json.loads(Path(source).read_text("utf-8"))
     entries: list[dict[str, Any]] = data["data"]
     stats = {"inserted": 0, "updated": 0, "total": len(entries)}
-
-    existing = {(r["provider"], r["provider_id"]): r["anime_id"]
-                for r in db.query("SELECT provider, provider_id, anime_id FROM anime_ids")}
-    first_import = not existing
-    tags = _TagCache(db)
-    studios = _StudioCache(db)
+    prepared = []
+    for i, e in enumerate(entries):
+        prepared.append(_prepare(e))
+        if progress and i % 500 == 0:
+            progress(i, len(entries))
     now = time.time()
-    url_to_local: dict[str, int] = {}
-    pending_relations: list[tuple[int, list[str]]] = []
-
     with db.tx():
-        for i, e in enumerate(entries):
-            ids = [p for p in (parse_source(u) for u in e.get("sources", [])) if p]
-            local = None
-            if not first_import:
-                for key in ids:
-                    if key in existing:
-                        local = existing[key]
-                        break
-            season = e.get("animeSeason") or {}
-            dur = e.get("duration") or {}
-            score = (e.get("score") or {}).get("arithmeticMean")
-            tag_list = [norm_tag(t) for t in e.get("tags", [])]
-            country, _co = origin_from_tags(e.get("tags", []))
-            synonyms = e.get("synonyms", [])
-            jp = _japanese_title(synonyms)
-            row = dict(
-                title=e["title"], title_japanese=jp, format=e.get("type") or "UNKNOWN",
-                episodes=e.get("episodes") or None, status=e.get("status"),
-                year=season.get("year"), season=season.get("season"),
-                duration_s=dur.get("value") if dur.get("unit") == "SECONDS" else None,
-                picture_url=e.get("picture"), thumbnail_url=e.get("thumbnail"),
-                origin_country=country, score=score,
-                is_adult=int(bool({"hentai", "pornography", "explicit sex"} & set(tag_list))),
-            )
-            if local is None:
-                cols = ",".join(row)
-                local = db.execute(
-                    f"INSERT INTO anime({cols}, metadata_confidence) VALUES "
-                    f"({','.join('?' * len(row))}, ?)",
-                    (*row.values(), min(1.0, 0.3 + 0.07 * len(ids)))).lastrowid
-                stats["inserted"] += 1
-            else:
-                # Only overwrite fields whose provenance is the offline db (or unknown).
-                owned = {r["field"] for r in db.query(
-                    "SELECT field FROM field_provenance WHERE anime_id=? AND provider!='offline_db'",
-                    (local,))}
-                upd = {k: v for k, v in row.items() if k not in owned}
-                if upd:
-                    db.execute(f"UPDATE anime SET {','.join(f'{k}=?' for k in upd)}, "
-                               "updated_at=? WHERE id=?", (*upd.values(), now, local))
-                stats["updated"] += 1
-                db.execute("DELETE FROM anime_titles WHERE anime_id=? AND kind!='user'", (local,))
-                db.execute("DELETE FROM anime_tags WHERE anime_id=? AND source='offline_db'", (local,))
-                db.execute("DELETE FROM anime_studios WHERE anime_id=?", (local,))
-
-            for prov, pid in ids:
-                db.execute("INSERT OR IGNORE INTO anime_ids(anime_id, provider, provider_id, url) "
-                           "VALUES (?,?,?,?)", (local, prov, pid, None))
-                existing[(prov, pid)] = local
-            for u in e.get("sources", []):
-                url_to_local[u] = local
-
-            titles = {e["title"]: "main"}
-            for s in synonyms:
-                titles.setdefault(s, "japanese" if s == jp else "synonym")
-            for t, kind in titles.items():
-                n = norm_title(t)
-                if not n:
-                    continue
-                db.execute("INSERT OR IGNORE INTO anime_titles(anime_id,title,norm,kind) VALUES (?,?,?,?)",
-                           (local, t, n, kind))
-            for t in set(tag_list):
-                db.execute("INSERT OR IGNORE INTO anime_tags(anime_id, tag_id, source) VALUES (?,?, 'offline_db')",
-                           (local, tags.get(t)))
-            for s in e.get("studios", []):
-                db.execute("INSERT OR IGNORE INTO anime_studios VALUES (?,?, 'studio')", (local, studios.get(s)))
-            for s in e.get("producers", []):
-                db.execute("INSERT OR IGNORE INTO anime_studios VALUES (?,?, 'producer')", (local, studios.get(s)))
-            db.execute("INSERT OR REPLACE INTO field_provenance VALUES (?, 'core', 'offline_db', ?)", (local, now))
-            # popularity proxy inputs stashed for the post-pass
-            pending_relations.append((local, e.get("relatedAnime", [])))
-            if progress and i % 500 == 0:
-                progress(i, len(entries))
-
-        # The search index in one go: removing one title from it means reading all of it, so doing
-        # that per entry made a second import take many minutes.
-        db.execute("DELETE FROM anime_titles_fts")
-        db.execute("INSERT INTO anime_titles_fts(norm, anime_id) SELECT DISTINCT norm, anime_id FROM anime_titles")
-
-        # Relations (need every entry's local id first).
-        db.execute("DELETE FROM anime_relations WHERE source='offline_db'")
-        for local, urls in pending_relations:
-            for u in urls:
-                other = url_to_local.get(u)
-                if other is None:
-                    p = parse_source(u)
-                    other = existing.get(p) if p else None
-                if other and other != local:
-                    db.execute("INSERT OR IGNORE INTO anime_relations(anime_id, related_id, relation, source) "
-                               "VALUES (?,?, 'RELATED', 'offline_db')", (local, other))
-
-        recompute_derived(db)
+        _write(db, prepared, now, stats)
         db.kv_set("catalog.offline_db.last_update", data.get("lastUpdate"))
         db.kv_set("catalog.offline_db.imported_at", now)
         db.kv_set("catalog.offline_db.license", (data.get("license") or {}).get("name"))
+    if derive:
+        recompute_derived(db)
     if progress:
         progress(len(entries), len(entries))
     log.info("offline catalog imported (%s): %s", data.get("lastUpdate"), stats)
     return stats
 
 
+def _write(db: Database, prepared: list[dict[str, Any]], now: float, stats: dict[str, int]) -> None:
+    existing = {(r["provider"], r["provider_id"]): r["anime_id"]
+                for r in db.query("SELECT provider, provider_id, anime_id FROM anime_ids")}
+    first_import = not existing
+    # fields a better source has filled stay as they are
+    kept: dict[int, set[str]] = {}
+    for a, f in db.query("SELECT anime_id, field FROM field_provenance WHERE provider!='offline_db'"):
+        kept.setdefault(a, set()).add(f)
+    next_id = (db.scalar("SELECT max(id) FROM anime") or 0) + 1
+    url_to_local: dict[str, int] = {}
+    inserts, ids, touched = [], [], set()
+    updates: dict[tuple[str, ...], list[tuple]] = {}
+    last: dict[int, dict[str, Any]] = {}      # two entries may be one anime by now: the later one counts
+    locals_: list[int] = []
+    for item in prepared:
+        row = item["row"]
+        local = None if first_import else next((existing[k] for k in item["ids"] if k in existing), None)
+        if local is None:
+            local, next_id = next_id, next_id + 1
+            inserts.append((local, *row.values(), min(1.0, 0.3 + 0.07 * len(item["ids"]))))
+            stats["inserted"] += 1
+        else:
+            cols = tuple(c for c in row if c not in kept.get(local, ()))
+            if cols:
+                updates.setdefault(cols, []).append((*(row[c] for c in cols), now, local))
+            touched.add(local)
+            stats["updated"] += 1
+        for key in item["ids"]:
+            ids.append((local, *key))
+            existing[key] = local
+        for u in item["sources"]:
+            url_to_local[u] = local
+        last[local] = item
+        locals_.append(local)
+
+    if prepared:
+        cols = list(prepared[0]["row"])
+        db.executemany(f"INSERT INTO anime(id, {','.join(cols)}, metadata_confidence) VALUES "
+                       f"({','.join('?' * (len(cols) + 2))})", inserts)
+    for cols_, rows in updates.items():       # column names are the fixed keys in _prepare
+        db.executemany(f"UPDATE anime SET {','.join(f'{c}=?' for c in cols_)}, updated_at=? WHERE id=?", rows)
+    db.execute("CREATE TEMP TABLE IF NOT EXISTS touched(id INTEGER PRIMARY KEY)")
+    db.execute("DELETE FROM touched")
+    db.executemany("INSERT INTO touched VALUES (?)", [(a,) for a in touched])
+    db.execute("DELETE FROM anime_titles WHERE kind!='user' AND anime_id IN (SELECT id FROM touched)")
+    db.execute("DELETE FROM anime_tags WHERE source='offline_db' AND anime_id IN (SELECT id FROM touched)")
+    db.execute("DELETE FROM anime_studios WHERE anime_id IN (SELECT id FROM touched)")
+    db.execute("DROP TABLE touched")
+    db.executemany("INSERT OR IGNORE INTO anime_ids(anime_id, provider, provider_id) VALUES (?,?,?)", ids)
+    db.executemany("INSERT OR IGNORE INTO anime_titles(anime_id,title,norm,kind) VALUES (?,?,?,?)",
+                   [(a, *t) for a, item in last.items() for t in item["titles"]])
+    tags, studios = _TagCache(db), _StudioCache(db)
+    tag_id = {t: tags.get(t) for t in sorted({t for item in last.values() for t in item["tags"]})}
+    db.executemany("INSERT OR IGNORE INTO anime_tags(anime_id, tag_id, source) VALUES (?,?, 'offline_db')",
+                   [(a, tag_id[t]) for a, item in last.items() for t in item["tags"]])
+    db.executemany("INSERT OR IGNORE INTO anime_studios VALUES (?,?,?)",
+                   [(a, studios.get(s), role) for a, item in last.items()
+                    for role, names in (("studio", item["studios"]), ("producer", item["producers"])) for s in names])
+    db.executemany("INSERT OR REPLACE INTO field_provenance VALUES (?, 'core', 'offline_db', ?)", [(a, now) for a in last])
+
+    # The search index in one go: removing one title from it means reading all of it, so doing
+    # that per entry made a second import take many minutes.
+    db.execute("DELETE FROM anime_titles_fts")
+    db.execute("INSERT INTO anime_titles_fts(norm, anime_id) SELECT DISTINCT norm, anime_id FROM anime_titles")
+
+    db.execute("DELETE FROM anime_relations WHERE source='offline_db'")
+    links = set()
+    for local, item in zip(locals_, prepared):
+        for u in item["related"]:
+            other = url_to_local.get(u)
+            if other is None:
+                key = parse_source(u)
+                other = existing.get(key) if key else None
+            if other and other != local:
+                links.add((local, other))
+    db.executemany("INSERT OR IGNORE INTO anime_relations(anime_id, related_id, relation, source) "
+                   "VALUES (?,?, 'RELATED', 'offline_db')", sorted(links))
+
+
 def recompute_derived(db: Database) -> None:
-    """Recompute tag document frequencies, franchises and popularity ranks."""
-    with db.tx():
-        db.execute("UPDATE tags SET doc_freq = (SELECT count(DISTINCT anime_id) FROM anime_tags "
-                   "WHERE anime_tags.tag_id = tags.id)")
-        _compute_franchises(db)
-        compute_duplicates(db)
-        _compute_popularity_rank(db)
+    """Recompute tag document frequencies, franchises and popularity ranks. Everything here follows from
+    the catalog and can be redone at any time, so each step computes first and locks only to write."""
+    db.execute("UPDATE tags SET doc_freq = (SELECT count(DISTINCT anime_id) FROM anime_tags "
+               "WHERE anime_tags.tag_id = tags.id)")
+    _compute_franchises(db)
+    compute_duplicates(db)
+    _compute_popularity_rank(db)
 
 
 def compute_duplicates(db: Database) -> int:
@@ -353,9 +366,10 @@ def _compute_franchises(db: Database) -> None:
         if ra != rb:
             parent[max(ra, rb)] = min(ra, rb)
     _merge_renamed_series(db, titles, parent, find)
-    db.execute("UPDATE anime SET franchise_id = id")
-    db.executemany("UPDATE anime SET franchise_id=? WHERE id=?",
-                   [(find(a), a) for a in parent])
+    rows = [(find(a), a) for a in parent]
+    with db.tx():
+        db.execute("UPDATE anime SET franchise_id = id")
+        db.executemany("UPDATE anime SET franchise_id=? WHERE id=?", rows)
 
 
 # "A x B", "A vs B", adverts and collaborations belong to two series at once
@@ -461,7 +475,8 @@ def _compute_popularity_rank(db: Database) -> None:
                 updates.append((proxy_rank[r["id"]], r["id"]))
     else:
         updates = [(proxy_rank[a], a) for a in proxy_rank]
-    db.executemany("UPDATE anime SET popularity_rank=? WHERE id=?", updates)
+    with db.tx():
+        db.executemany("UPDATE anime SET popularity_rank=? WHERE id=?", updates)
 
 
 def catalog_size(db: Database) -> int:

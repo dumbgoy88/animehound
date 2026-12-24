@@ -24,6 +24,7 @@ from typing import Callable, Iterator
 import httpx
 
 from ..db import Database
+from ..fetch import private_file, save
 from .normalize import GENRE_TAGS, norm_tag, norm_title
 
 log = logging.getLogger("animehound.catalog")
@@ -69,19 +70,9 @@ def download(dest: Path, progress: Callable[[str, int, int | None], None] | None
         for name in FILES:
             path = dest / name
             if not path.exists():
-                tmp = path.with_suffix(".part")
-                with client.stream("GET", URL + name) as r, tmp.open("wb") as fh:
-                    r.raise_for_status()
-                    total = int(r.headers.get("content-length") or 0) or None
-                    done = 0
-                    for chunk in r.iter_bytes(1 << 20):
-                        done += len(chunk)
-                        if done > MAX_FILE:
-                            raise ValueError(f"{name} is larger than expected")
-                        fh.write(chunk)
-                        if progress:
-                            progress(name, done, total)
-                tmp.replace(path)
+                with private_file(path) as fh, client.stream("GET", URL + name) as r:
+                    save(r, fh, most=MAX_FILE, name=name,
+                         progress=(lambda done, total, n=name: progress(n, done, total)) if progress else None)
             out.append(path)
     finally:
         if own:
@@ -134,8 +125,10 @@ def staff_roles(position: str) -> set[str]:
     return out
 
 
-def import_details(db: Database, src: Path, progress: Callable[[str], None] | None = None) -> dict[str, int]:
-    """Import whichever dataset files exist in ``src``. One transaction; safe to repeat."""
+def import_details(db: Database, src: Path, progress: Callable[[str], None] | None = None, *,
+                   derive: bool = True) -> dict[str, int]:
+    """Import whichever dataset files exist in ``src``. All or nothing, and safe to repeat. The files are read
+    first; the database is locked only to write. ``derive=False``: the caller runs recompute_derived itself."""
     from .importer import recompute_derived
     say = progress or (lambda _m: None)
     now = time.time()
@@ -144,40 +137,49 @@ def import_details(db: Database, src: Path, progress: Callable[[str], None] | No
         if pid.isdigit():
             local[int(pid)] = a
     stats = {"titles": 0, "synopses": 0, "tags": 0, "staff": 0, "recommendations": 0}
-    with db.tx():
-        if (src / "details.csv").exists():
-            say("synopses, popularity and themes")
-            _import_titles(db, src / "details.csv", local, now, stats)
-        if (src / "recommendations.csv").exists():
-            say("fan recommendations")
+    write: list[Callable[[], None]] = []
+    if (src / "details.csv").exists():
+        say("synopses, popularity and themes")
+        write.append(_import_titles(db, src / "details.csv", local, now, stats))
+    if (src / "recommendations.csv").exists():
+        say("fan recommendations")
+        pairs = set()
+        for r in _rows(src / "recommendations.csv"):
+            a, b = local.get(_int(r.get("mal_id")) or -1), local.get(_int(r.get("recommendation_mal_id")) or -1)
+            if a and b and a != b:
+                pairs.add((a, b))
+        stats["recommendations"] = len(pairs)
+
+        def write_recs() -> None:
             db.execute("DELETE FROM anime_recs WHERE source=?", (SOURCE,))
-            pairs = set()
-            for r in _rows(src / "recommendations.csv"):
-                a, b = local.get(_int(r.get("mal_id")) or -1), local.get(_int(r.get("recommendation_mal_id")) or -1)
-                if a and b and a != b:
-                    pairs.add((a, b))
             db.executemany("INSERT OR REPLACE INTO anime_recs(anime_id, rec_anime_id, weight, source) "
-                           "VALUES (?,?,1,?)", [(a, b, SOURCE) for a, b in pairs])
-            stats["recommendations"] = len(pairs)
-        if (src / "person_anime_works.csv").exists() and (src / "person_details.csv").exists():
-            say("staff")
-            _import_staff(db, src, local, stats)
+                           "VALUES (?,?,1,?)", [(a, b, SOURCE) for a, b in sorted(pairs)])
+        write.append(write_recs)
+    if (src / "person_anime_works.csv").exists() and (src / "person_details.csv").exists():
+        say("staff")
+        write.append(_import_staff(db, src, local, stats))
+    say("saving")
+    with db.tx():
+        for step in write:
+            step()
         db.kv_set("catalog.details", {"dataset": DATASET, "license": LICENSE, "imported_at": now, **stats})
+    if derive:
         say("popularity ranks")
         recompute_derived(db)
     log.info("catalog details imported: %s", stats)
     return stats
 
 
-def _import_titles(db: Database, path: Path, local: dict[int, int], now: float, stats: dict[str, int]) -> None:
-    db.execute("DELETE FROM anime_tags WHERE source=?", (SOURCE,))
-    tag_ids = {r["norm"]: r["id"] for r in db.query("SELECT id, norm FROM tags WHERE origin='provider'")}
+def _import_titles(db: Database, path: Path, local: dict[int, int], now: float,
+                   stats: dict[str, int]) -> Callable[[], None]:
+    """Read the file -> the step that writes it."""
     have = {r["id"]: r for r in db.query("SELECT id, synopsis, popularity, source_material, is_adult FROM anime")}
     owner = {(r["anime_id"], r["field"]): r["provider"] for r in db.query(
         "SELECT anime_id, field, provider FROM field_provenance WHERE field IN "
         "('synopsis','popularity','source_material','is_adult')")}
     updates: dict[str, list[tuple]] = {"synopsis": [], "popularity": [], "source_material": [], "is_adult": []}
-    tags: set[tuple[int, int]] = set()
+    tags: set[tuple[int, str]] = set()
+    names: dict[str, str] = {}
     for r in _rows(path):
         a = local.get(_int(r.get("mal_id")) or -1)
         if a is None:
@@ -194,21 +196,27 @@ def _import_titles(db: Database, path: Path, local: dict[int, int], now: float, 
         for col in ("genres", "themes", "demographics"):
             for name in _list(r.get(col)):
                 n = norm_tag(name)
-                if n not in tag_ids:
-                    tag_ids[n] = db.execute("INSERT INTO tags(name, norm, origin, is_genre) VALUES (?,?,'provider',?)",
-                                            (name.lower(), n, int(n in GENRE_TAGS))).lastrowid
-                tags.add((a, tag_ids[n]))
-    for field, rows in updates.items():     # field names are the fixed keys above
-        db.executemany(f"UPDATE anime SET {field}=? WHERE id=?", rows)
-        db.executemany("INSERT OR REPLACE INTO field_provenance(anime_id, field, provider, fetched_at) VALUES (?,?,?,?)",
-                       [(a, field, SOURCE, now) for _v, a in rows])
-    db.execute("UPDATE anime SET updated_at=? WHERE id=(SELECT min(id) FROM anime)", (now,))   # new feature version
-    db.executemany("INSERT OR IGNORE INTO anime_tags(anime_id, tag_id, source, score) VALUES (?,?,?,1)",
-                   [(a, t, SOURCE) for a, t in tags])
+                names.setdefault(n, name.lower())
+                tags.add((a, n))
     stats["tags"] = len(tags)
 
+    def write() -> None:
+        db.execute("DELETE FROM anime_tags WHERE source=?", (SOURCE,))
+        db.executemany("INSERT OR IGNORE INTO tags(name, norm, origin, is_genre) VALUES (?,?,'provider',?)",
+                       [(name, n, int(n in GENRE_TAGS)) for n, name in names.items()])
+        tag_ids = {r["norm"]: r["id"] for r in db.query("SELECT id, norm FROM tags WHERE origin='provider'")}
+        for field, rows in updates.items():     # field names are the fixed keys above
+            db.executemany(f"UPDATE anime SET {field}=? WHERE id=?", rows)
+            db.executemany("INSERT OR REPLACE INTO field_provenance(anime_id, field, provider, fetched_at) VALUES (?,?,?,?)",
+                           [(a, field, SOURCE, now) for _v, a in rows])
+        db.execute("UPDATE anime SET updated_at=? WHERE id=(SELECT min(id) FROM anime)", (now,))   # new feature version
+        db.executemany("INSERT OR IGNORE INTO anime_tags(anime_id, tag_id, source, score) VALUES (?,?,?,1)",
+                       sorted((a, tag_ids[n], SOURCE) for a, n in tags))
+    return write
 
-def _import_staff(db: Database, src: Path, local: dict[int, int], stats: dict[str, int]) -> None:
+
+def _import_staff(db: Database, src: Path, local: dict[int, int], stats: dict[str, int]) -> Callable[[], None]:
+    """Read the credits -> the step that writes them."""
     credits: set[tuple[int, int, str, str]] = set()
     for r in _rows(src / "person_anime_works.csv"):
         a, person = local.get(_int(r.get("anime_mal_id")) or -1), _int(r.get("person_mal_id"))
@@ -221,13 +229,18 @@ def _import_staff(db: Database, src: Path, local: dict[int, int], stats: dict[st
     # AniList credits are the same people under other ids: keep AniList where it has a title already
     done = {r[0] for r in db.query("SELECT DISTINCT x.anime_id FROM anime_staff x JOIN staff s ON s.id=x.staff_id "
                                    "WHERE s.provider='anilist'")}
-    db.execute("DELETE FROM anime_staff WHERE staff_id IN (SELECT id FROM staff WHERE provider='mal')")
-    db.executemany("INSERT INTO staff(name, norm, provider, provider_id) VALUES (?,?,'mal',?) "
-                   "ON CONFLICT(provider, provider_id) DO UPDATE SET name=excluded.name, norm=excluded.norm", people)
-    ids = {int(r[1]): r[0] for r in db.query("SELECT id, provider_id FROM staff WHERE provider='mal'")}
-    rows = [(a, ids[p], role, raw) for a, p, role, raw in credits if p in ids and a not in done]
-    db.executemany("INSERT OR IGNORE INTO anime_staff(anime_id, staff_id, role, raw_role) VALUES (?,?,?,?)", rows)
+    named = {int(p[2]) for p in people}
+    rows = sorted(c for c in credits if c[1] in named and c[0] not in done)
     stats["staff"] = len(rows)
+
+    def write() -> None:
+        db.execute("DELETE FROM anime_staff WHERE staff_id IN (SELECT id FROM staff WHERE provider='mal')")
+        db.executemany("INSERT INTO staff(name, norm, provider, provider_id) VALUES (?,?,'mal',?) "
+                       "ON CONFLICT(provider, provider_id) DO UPDATE SET name=excluded.name, norm=excluded.norm", people)
+        ids = {int(r[1]): r[0] for r in db.query("SELECT id, provider_id FROM staff WHERE provider='mal'")}
+        db.executemany("INSERT OR IGNORE INTO anime_staff(anime_id, staff_id, role, raw_role) VALUES (?,?,?,?)",
+                       [(a, ids[p], role, raw) for a, p, role, raw in rows])
+    return write
 
 
 __all__ = ["DATASET", "FILES", "clean_synopsis", "download", "import_details", "staff_roles"]
