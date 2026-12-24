@@ -17,6 +17,7 @@ import logging
 import math
 import re
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -183,9 +184,13 @@ def _write(db: Database, prepared: list[dict[str, Any]], now: float, stats: dict
     updates: dict[tuple[str, ...], list[tuple]] = {}
     last: dict[int, dict[str, Any]] = {}      # two entries may be one anime by now: the later one counts
     locals_: list[int] = []
+    covers: list[tuple[int, dict[int, int]]] = []       # (entry, {row: ids they share}) where a show has several rows
     for item in prepared:
         row = item["row"]
-        local = None if first_import else next((existing[k] for k in item["ids"] if k in existing), None)
+        found = {} if first_import else dict(Counter(existing[k] for k in item["ids"] if k in existing))
+        local = next(iter(found), None)
+        if len(found) > 1:
+            covers.append((local, found))
         if local is None:
             local, next_id = next_id, next_id + 1
             inserts.append((local, *row.values(), min(1.0, 0.3 + 0.07 * len(item["ids"]))))
@@ -229,6 +234,8 @@ def _write(db: Database, prepared: list[dict[str, Any]], now: float, stats: dict
                     for role, names in (("studio", item["studios"]), ("producer", item["producers"])) for s in names])
     db.executemany("INSERT OR REPLACE INTO field_provenance VALUES (?, 'core', 'offline_db', ?)", [(a, now) for a in last])
 
+    _declare_merges(db, covers, set(last))
+
     # The search index in one go: removing one title from it means reading all of it, so doing
     # that per entry made a second import take many minutes.
     db.execute("DELETE FROM anime_titles_fts")
@@ -248,6 +255,55 @@ def _write(db: Database, prepared: list[dict[str, Any]], now: float, stats: dict
                    "VALUES (?,?, 'RELATED', 'offline_db')", sorted(links))
 
 
+def _declare_merges(db: Database, covers: list[tuple[int, dict[int, int]]], entries: set[int]) -> None:
+    """The catalog now lists as one show what used to be several rows: remember which row stands for them."""
+    best: dict[int, tuple[int, int]] = {}
+    for keep, found in covers:
+        for a, shared in found.items():
+            # a row that is an entry of its own is not a duplicate, whatever ids it shares
+            if a != keep and a not in entries and shared > best.get(a, (0, 0))[0]:
+                best[a] = (shared, keep)
+    db.execute("DELETE FROM catalog_merges")
+    db.executemany("INSERT INTO catalog_merges(anime_id, into_id) VALUES (?,?)", [(a, k) for a, (_n, k) in best.items()])
+
+
+_FURTHER = {None: 0, "plan_to_watch": 1, "on_hold": 2, "watching": 3, "dropped": 4, "completed": 5}
+
+
+def move_references(db: Database, pairs: list[tuple[int, int]]) -> None:
+    """``pairs``: (row that stays, duplicate). Your releases, ratings, status, notes, tags, progress, decisions and
+    downloads move to the row that stays. When both rows carry something of yours, both are kept: the further
+    status, the later rating, and every note."""
+    used = {r[0] for r in db.query(
+        "SELECT auto_anime_id FROM releases UNION SELECT user_anime_id FROM releases UNION SELECT anime_id FROM user_anime "
+        "UNION SELECT anime_id FROM rec_decisions UNION SELECT anime_id FROM watch_progress UNION SELECT anime_id FROM user_tags "
+        "UNION SELECT anime_id FROM feedback UNION SELECT anime_id FROM downloads")}
+    for keep, dup in pairs:
+        if dup not in used:
+            continue
+        # you confirmed an automatic match to a row that no longer stands for anything: the verdict stays, but the
+        # title is matched afresh (the row may have been a later season's). A title you picked yourself moves along.
+        db.execute("UPDATE releases SET user_anime_id=NULL WHERE user_anime_id=? AND auto_anime_id=?", (dup, dup))
+        db.execute("UPDATE releases SET auto_anime_id=? WHERE auto_anime_id=?", (keep, dup))
+        db.execute("UPDATE releases SET user_anime_id=? WHERE user_anime_id=?", (keep, dup))
+        a, b = (db.one("SELECT * FROM user_anime WHERE anime_id=?", (x,)) for x in (keep, dup))
+        if a is not None and b is not None:
+            new, old = (a, b) if (a["updated_at"] or 0) >= (b["updated_at"] or 0) else (b, a)
+            notes = [n for n in dict.fromkeys((a["notes"], b["notes"])) if n]
+            db.execute("UPDATE user_anime SET status=?, rating=?, favorite=?, not_interested=?, exclude_training=?, notes=?, "
+                       "episodes_watched=?, added_at=?, updated_at=? WHERE anime_id=?",
+                       (max(a["status"], b["status"], key=lambda s: _FURTHER.get(s, 0)),
+                        new["rating"] if new["rating"] is not None else old["rating"],
+                        *(max(a[k], b[k]) for k in ("favorite", "not_interested", "exclude_training")),
+                        "\n".join(notes) or None, max(a["episodes_watched"] or 0, b["episodes_watched"] or 0) or None,
+                        min(a["added_at"], b["added_at"]), new["updated_at"], keep))
+        for t in ("user_anime", "rec_decisions", "watch_progress", "user_tags"):
+            db.execute(f"UPDATE OR IGNORE {t} SET anime_id=? WHERE anime_id=?", (keep, dup))
+            db.execute(f"DELETE FROM {t} WHERE anime_id=?", (dup,))
+        db.execute("UPDATE feedback SET anime_id=? WHERE anime_id=?", (keep, dup))
+        db.execute("UPDATE downloads SET anime_id=? WHERE anime_id=?", (keep, dup))
+
+
 def recompute_derived(db: Database) -> None:
     """Recompute tag document frequencies, franchises and popularity ranks. Everything here follows from
     the catalog and can be redone at any time, so each step computes first and locks only to write."""
@@ -259,15 +315,16 @@ def recompute_derived(db: Database) -> None:
 
 
 def compute_duplicates(db: Database) -> int:
-    """Mark thin duplicate catalog entries (``anime.duplicate_of``) and move any
+    """Mark duplicate catalog entries (``anime.duplicate_of``) and move any
     local references (releases, ratings, tags, decisions) onto the canonical entry.
 
-    A pair is a duplicate when both share the same format, years within one,
+    Rows the catalog itself has merged (``catalog_merges``) come first. Beyond
+    those, a pair is a duplicate when both share the same format, years within one,
     compatible episode counts, and either two normalized titles or a main/English
     title -- and the weaker entry is listed by at most 3 sources while the other
     is listed by more.
     """
-    from collections import Counter, defaultdict
+    from collections import defaultdict
     meta = {r[0]: (r[1], r[2], r[3]) for r in db.query("SELECT id, format, year, episodes FROM anime")}
     nsrc = Counter({r[0]: r[1] for r in db.query("SELECT anime_id, count(*) FROM anime_ids GROUP BY 1")})
     mains: dict[int, set] = defaultdict(set)
@@ -287,9 +344,12 @@ def compute_duplicates(db: Database) -> int:
                 shared[(a, b)] += 1
                 if norm in mains[a] or norm in mains[b]:
                     via_main.add((a, b))
-    dup: dict[int, int] = {}
+    dup: dict[int, int] = {r[0]: r[1] for r in db.query("SELECT anime_id, into_id FROM catalog_merges")}
+    declared = set(dup)
     best: dict[int, tuple] = {}
     for (a, b), k in shared.items():
+        if a in declared or b in declared:
+            continue
         A, B = meta[a], meta[b]
         if A[0] != B[0] or not (A[1] and B[1]) or abs(A[1] - B[1]) > 1:
             continue
@@ -317,12 +377,7 @@ def compute_duplicates(db: Database) -> int:
     with db.tx():
         db.execute("UPDATE anime SET duplicate_of=NULL WHERE duplicate_of IS NOT NULL")
         db.executemany("UPDATE anime SET duplicate_of=? WHERE id=?", pairs)
-        for c, w in pairs:
-            db.execute("UPDATE releases SET auto_anime_id=? WHERE auto_anime_id=?", (c, w))
-            db.execute("UPDATE releases SET user_anime_id=? WHERE user_anime_id=?", (c, w))
-            for t in ("user_anime", "rec_decisions", "watch_progress", "user_tags"):
-                db.execute(f"UPDATE OR IGNORE {t} SET anime_id=? WHERE anime_id=?", (c, w))
-                db.execute(f"DELETE FROM {t} WHERE anime_id=?", (w,))
+        move_references(db, pairs)
     db.kv_set("catalog.dedupe_version", 2)
     return len(pairs)
 

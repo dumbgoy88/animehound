@@ -622,11 +622,15 @@ class Scanner:
             r for r in self.db.query(q) if r["id"] in set(release_ids)]
         n = 0
         for r in rows:
-            files = [FileEntry(f["path"], os.path.relpath(f["path"], r["path"]) if r["is_dir"] else
+            inside = r["path"].rstrip("/") + "/"        # relpath() on every file of a large library takes many seconds
+            files = [FileEntry(f["path"], (f["path"][len(inside):] if f["path"].startswith(inside) else
+                                           os.path.relpath(f["path"], r["path"])) if r["is_dir"] else
                                os.path.basename(f["path"]), f["size"], f["mtime_ns"], f["dev"] or 0,
                                f["inode"] or 0, f["nlink"] or 1, f["kind"], bool(f["is_partial"]))
-                     for f in self.db.query("SELECT * FROM files WHERE release_id=? AND status!='missing'",
-                                            (r["id"],))]
+                     # a release that is gone from the disk is judged by the files it had: judging it by none
+                     # would call it "not anime", and it would come back as that
+                     for f in self.db.query("SELECT * FROM files WHERE release_id=? AND (status!='missing' OR ?)",
+                                            (r["id"], r["status"] == "missing"))]
             rel = ReleaseEntry(r["path"], r["name"], bool(r["is_dir"]), files)
             facts = release_facts(rel, r["root_path"])
             v = self.classify_facts(facts, rules)

@@ -66,3 +66,85 @@ def test_importing_again_keeps_ids_and_the_search_index(db):
     stats = import_offline_db(db, fixture_catalog())
     assert stats["inserted"] == 0 and {tuple(r) for r in db.query("SELECT id, title FROM anime")} == before
     assert sorted(tuple(r) for r in db.query("SELECT norm, anime_id FROM anime_titles_fts")) == index
+
+
+# ------------------------------------------------------- one show, several rows
+
+def entry(title, *ids, synonyms=(), year=2010, episodes=12):
+    urls = {"mal": "https://myanimelist.net/anime/", "ann": "https://animenewsnetwork.com/encyclopedia/anime.php?id=",
+            "anilist": "https://anilist.co/anime/", "kitsu": "https://kitsu.app/anime/"}
+    return {"sources": [urls[p] + str(n) for p, n in ids], "title": title, "type": "TV", "episodes": episodes, "status": "FINISHED",
+            "animeSeason": {"season": "SPRING", "year": year}, "synonyms": list(synonyms), "tags": ["comedy"], "studios": [],
+            "producers": [], "relatedAnime": []}
+
+
+def test_merged_shows_keep_everything_of_yours(empty_db):
+    db = empty_db
+    lone = entry("Another Show", ("mal", 9), ("anilist", 9), ("kitsu", 9))
+    import_offline_db(db, {"data": [entry("Neko to Chikyuu", ("mal", 1), ("anilist", 1), ("kitsu", 1)),
+                                    entry("The Cat and the Earth", ("ann", 5), year=2011), lone]})
+    lib = Library(db)
+    cat, english = aid(db, "Neko to Chikyuu"), aid(db, "The Cat and the Earth")
+    lib.set_status([cat], "completed")
+    lib.set_notes(cat, "watched with friends")
+    db.execute("UPDATE user_anime SET updated_at=1 WHERE anime_id=?", (cat,))
+    lib.set_rating([english], 10)
+    lib.set_favorite([english])
+    lib.set_notes(english, "rewatch!")
+    lib.feedback(english, "more_like")
+    lib.tag([english], lib.create_tag("cozy"))
+    db.execute("INSERT INTO downloads(source, title, anime_id, status, created_at, updated_at) VALUES ('nyaa','x',?,'sent',0,0)", (english,))
+    # the catalog finds out that both are one show
+    merged = {"data": [entry("Neko to Chikyuu", ("mal", 1), ("anilist", 1), ("kitsu", 1), ("ann", 5),
+                             synonyms=["The Cat and the Earth"]), lone]}
+    for _ in range(2):          # and repeating the update changes nothing
+        import_offline_db(db, merged)
+        assert db.scalar("SELECT duplicate_of FROM anime WHERE id=?", (english,)) == cat
+        assert db.scalar("SELECT count(*) FROM anime WHERE duplicate_of IS NOT NULL") == 1
+        u = db.one("SELECT * FROM user_anime")
+        assert db.scalar("SELECT count(*) FROM user_anime") == 1
+        assert (u["anime_id"], u["status"], u["rating"], u["favorite"]) == (cat, "completed", 10, 1)
+        assert set(u["notes"].split("\n")) == {"watched with friends", "rewatch!"}
+        assert db.scalar("SELECT anime_id FROM feedback") == db.scalar("SELECT anime_id FROM downloads") == cat
+        assert [t["name"] for t in lib.details(cat)["personal_tags"]] == ["cozy"]
+    from animehound.recommend.engine import Recommender, RecParams
+    got = [i["title"] for i in Recommender(db).run(RecParams(count=9, seed=1, require_evidence=False), save=False).items]
+    assert got == ["Another Show"]                     # not the same show again under its English name
+
+
+def test_a_confirmed_match_to_a_vanished_row_is_matched_again(empty_db, tmp_path):
+    db = empty_db
+    first = entry("Skate Forever", ("mal", 1), ("anilist", 1), ("kitsu", 1), year=2021, synonyms=["Skate the Infinite"])
+    second = entry("Skate Forever 2nd Season", ("mal", 2), ("anilist", 2), ("kitsu", 2), year=2027)
+    import_offline_db(db, {"data": [first, second, entry("Skate the Infinite", ("ann", 7), year=None)]})
+    stray, s1, s2 = (aid(db, t) for t in ("Skate the Infinite", "Skate Forever", "Skate Forever 2nd Season"))
+    db.execute("INSERT INTO library_roots(id, path) VALUES (1, ?)", (str(tmp_path),))
+    add = ("INSERT INTO releases(root_id, path, name, is_dir, auto_class, auto_anime_id, user_class, user_anime_id, review_state, "
+           "first_seen, last_seen) VALUES (1, ?, 'Skate the Infinite', 1, 'anime', ?, 'anime', ?, 'confirmed', 0, 0)")
+    db.execute(add, ("/confirmed", stray, stray))      # you agreed with the automatic match
+    db.execute(add, ("/picked", s1, stray))            # you picked this title yourself
+    second["sources"].append("https://animenewsnetwork.com/encyclopedia/anime.php?id=7")
+    import_offline_db(db, {"data": [first, second]})
+    r = {x["path"]: x for x in db.query("SELECT * FROM releases")}
+    assert r["/confirmed"]["user_anime_id"] is None and r["/confirmed"]["user_class"] == "anime"
+    assert r["/confirmed"]["review_state"] == "confirmed" and r["/picked"]["user_anime_id"] == s2
+
+
+def test_gone_releases_keep_their_verdict(db, tmp_path):
+    from animehound.config import Settings
+    from animehound.scanner import Scanner
+    folder = tmp_path / "[Group] Mushishi [1080p]"
+    folder.mkdir()
+    for n in range(1, 4):
+        (folder / f"[Group] Mushishi - {n:02d} [1080p].mkv").write_bytes(b"x" * 1000)
+    sc = Scanner(db, Settings())
+    sc.add_root(str(tmp_path), "torrent")
+    sc.scan()
+    before = db.one("SELECT auto_class, auto_anime_id FROM releases")
+    assert before["auto_class"] in ("anime", "probable") and before["auto_anime_id"] == aid(db, "Mushishi")
+    folder.rename(tmp_path.parent / "elsewhere")
+    sc.scan()
+    assert db.scalar("SELECT status FROM releases") == "missing"
+    sc.reclassify()
+    after = db.one("SELECT auto_class, auto_anime_id FROM releases")
+    assert tuple(after) == tuple(before)               # not "no video files", and so not "not anime"

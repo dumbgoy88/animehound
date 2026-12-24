@@ -43,7 +43,7 @@ These rules apply to recommendations and manga mode only. They do not touch the 
 | `nyaa-filter` | Nothing, unless you set `nyaa_filter` to `1` (no remakes) or `2` (trusted only). | Off by default |
 | `first-page` | Search results past the newest 75 of nyaa and sukebei and the first page of xdcc.rocks. | The sites' feed has no pages. Off, each search is repeated in narrower slices (trusted only, no remakes, each subcategory), which reaches older releases and takes 3 to 12 seconds |
 | `unreleased` | Titles that are not out yet, in recommendations. | |
-| `duplicates` | The thinner of two catalog entries for the same title. | |
+| `duplicates` | Extra catalog entries for a show that is already listed, usually under its English name: about 4,100 of 42,800. | The entry that stays has the ratings, notes and releases of all of them |
 | `already-known` | Recommendations you watched, rated, own or already decided on, and other parts of series you know. | What you rejected stays out |
 | `evidence` | Recommendations with no link to anything you like. | |
 | `one-per-franchise` | More than one title per franchise in a list. | |

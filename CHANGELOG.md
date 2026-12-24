@@ -27,6 +27,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - **The anime catalog was frozen at July 2026.** The database it came from was archived; updates now come from its maintained continuation.
 - **Updating the catalog** took many minutes because the search index was rewritten one title at a time (now under a minute).
 - **Pressing `C` twice** started two updates that wrote to the same temporary file, so both failed. A second press now only says that one is running, every download has a file of its own, and a cut-off download is refused instead of being imported.
+- **One show, several names**: a catalog update now merges entries the catalog itself recognizes as the same show, so it is not recommended again under its English name and its releases match with more confidence. Ratings, notes, tags and progress from every copy are kept.
+- **Releases that are gone from the disk** kept no verdict: a catalog update called them "not anime", and they would have come back as that.
 - **Catalog updates show what they do**: progress in the title bar, and a message when they finish or fail. They also no longer block the app for 20 seconds: ratings can be saved meanwhile.
 - **Repeats in Discover**: the same undecided titles came back run after run. They now rest for 45 days after three showings.
 - **Scoring** squeezed every signal into percentiles, which hid the difference between the best match and the 300th best.

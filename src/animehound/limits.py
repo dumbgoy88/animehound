@@ -46,7 +46,7 @@ LIMITS: tuple[Limit, ...] = (
     Limit("nyaa-filter", "remakes, or everything not trusted, when you set it", {"downloads.nyaa_filter": 0}),
     _switch("first-page", "torrent and XDCC results past the first page"),
     _switch("unreleased", "titles that are not out yet, in recommendations"),
-    _switch("duplicates", "the thinner of two catalog entries for one title"),
+    _switch("duplicates", "extra catalog entries for a show that is already listed under another name"),
     _switch("already-known", "recommendations you watched, rated, own or decided on, and other parts of series you know"),
     _switch("evidence", "recommendations with no link to anything you like"),
     _switch("one-per-franchise", "more than one title per franchise in a list"),

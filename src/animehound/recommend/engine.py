@@ -266,7 +266,7 @@ class Recommender:
         owned_m, watched_m = idmask(st["owned"]), idmask(st["watched"])
         # LIMITS-RESULTS[origin]: see _origin_ok
         drop("non-Japanese origin (policy)", ~self._origin_ok())
-        # LIMITS-RESULTS[duplicates]: the thinner of two catalog entries for one title
+        # LIMITS-RESULTS[duplicates]: extra catalog entries for a show that is already listed
         if F.duplicate is not None and self.limits.duplicates:
             drop("duplicate catalog entry", F.duplicate)
         # LIMITS-RESULTS[safety-minors]: safety rule by Claude, no switch: explicit titles with minors, titles that sexualize children
