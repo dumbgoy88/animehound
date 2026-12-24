@@ -65,6 +65,7 @@ def parse_rss(xml_text: str, site: str = "nyaa") -> list[NyaaResult]:
             el = ext.get(tag) if ns else it.find(tag)
             return (el.text or "").strip() if el is not None and el.text else ""
         ih = g("infoHash", True).lower()
+        # LIMITS-RESULTS[malformed]: entries without a usable info hash
         if not re.fullmatch(r"[0-9a-f]{40}", ih):
             continue
         try:
@@ -88,6 +89,7 @@ def search(query: str, *, category: str = "1_2", filter_: int = 0, http: httpx.C
     if wait > 0:
         time.sleep(wait)
     _last_request[site] = time.monotonic()
+    # LIMITS-RESULTS[first-page]: only the first page the site's feed returns
     url = f"{base}/?" + urlencode({"page": "rss", "q": query, "c": category, "f": filter_})
     client = http or httpx.Client(timeout=timeout, headers={"User-Agent": "AnimeHound/0.1 (personal library manager)"})
     try:

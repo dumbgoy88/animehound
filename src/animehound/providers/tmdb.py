@@ -21,6 +21,7 @@ def lookup_title(
     if not normalized or (year is not None and (type(year) is not int or not 1000 <= year <= 9999)):
         return None
 
+    # LIMITS-RESULTS[tmdb-adult]: adult entries in this lookup, which only helps identify files; it never hides anything from you
     params = {"query": normalized, "include_adult": "false"}
     if year is not None:
         # Multi search does not document date filters, so also check dates locally.

@@ -54,6 +54,7 @@ def _pack(source: str, network: str, channel: object, bot: object, number: objec
     bot = _text(bot)
     name = _text(filename)
     slot = str(number) if type(number) is int else _text(number).removeprefix("#")
+    # LIMITS-RESULTS[malformed]: packs with an unknown network or a broken bot, channel or number
     if (not network or not name or not re.fullmatch(r"[0-9]{1,10}", slot) or int(slot) == 0
             or not re.fullmatch(r"[^:\s,\x00-\x1f\x7f]+", bot)
             or not re.fullmatch(r"#[^\s,\x00-\x1f\x7f]+", channel)):
@@ -91,6 +92,7 @@ class XdccRocks:
     name = "xdcc.rocks"
 
     def search(self, query: str, http: httpx.Client) -> list[XdccPack]:
+        # LIMITS-RESULTS[first-page]: only the first page of xdcc.rocks
         response = _get(http, self.name, "https://xdcc.rocks/search/",
                         {"searchword": query, "page": "1"})
         packs = []

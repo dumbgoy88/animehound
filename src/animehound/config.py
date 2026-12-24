@@ -90,6 +90,7 @@ AutomationMode = Literal[
 ]
 
 
+# LIMITS-RESULTS[origin]: these switches decide which origins count as anime, in scans and in recommendations
 class ClassificationPolicy(BaseModel):
     """How non-Japanese animation is treated."""
     include_donghua: bool = False          # Chinese animation
@@ -156,9 +157,12 @@ class DownloadSettings(BaseModel):
     category: str | None = "anime"           # client category/label ("" = none)
     start_paused: bool = False
     sequential: bool = True                  # qBittorrent: download in order (watch while downloading)
+    # LIMITS-RESULTS[nyaa-category]: nyaa searches English-translated anime only; "1_0" = all anime, "0_0" = everything
     nyaa_category: str = "1_2"               # 1_2 = Anime - English-translated, 1_0 = all anime
+    # LIMITS-RESULTS[nyaa-filter]: off by default; 1 hides remakes, 2 hides everything not trusted
     nyaa_filter: int = 0                     # 0 all, 1 no remakes, 2 trusted only
     sukebei: bool = True                     # torrent search also queries sukebei.nyaa.si
+    # LIMITS-RESULTS[sukebei-category]: sukebei searches Art - Anime only; "0_0" = everything
     sukebei_category: str = "1_1"            # 1_1 = Art - Anime, 1_0 = all art, 0_0 = everything
     xdcc_dir: str | None = None              # where XDCC files are written; default: save_path
     irc_nick: str | None = None              # default: random "ah" + hex

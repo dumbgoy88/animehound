@@ -142,6 +142,7 @@ def classify(facts: ReleaseFacts, matches: list[MatchCandidate],
         reasons.append("Japanese production")
     elif origin == "CN":
         category = "donghua"
+        # LIMITS-RESULTS[origin]: lowers the confidence of anime made outside Japan (also below)
         if not policy.include_donghua:
             score -= 3.0
             reasons.append("Chinese animation (excluded by policy)")
@@ -241,6 +242,7 @@ class Rule:
     action: str
 
 
+# LIMITS-RESULTS[your-decisions]: exclusion rules you added in Review or with `animehound rules`
 def rule_applies(rule: Rule, path: str, anime_id: int | None, franchise_id: int | None,
                  category: str | None) -> bool:
     lvl, pat = rule.level, rule.pattern

@@ -176,7 +176,7 @@ For a commands-only installation, run `uv tool uninstall animehound`. Both unins
 
 ## Documentation
 
-[User guide](USER_GUIDE.md) · [Testing](TESTING.md) · [Sources and privacy](SOURCES.md) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Progress](PROGRESS.md)
+[User guide](USER_GUIDE.md) · [What limits your results](LIMITS.md) · [Testing](TESTING.md) · [Sources and privacy](SOURCES.md) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Progress](PROGRESS.md)
 
 ## License
 

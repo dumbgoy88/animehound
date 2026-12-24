@@ -31,6 +31,7 @@ STARTER_TAGS = {
 }
 
 # Library entry = one logical anime (all local releases collapse onto it).
+# LIMITS-RESULTS[not-anime]: downloads that were not recognised as anime are listed in Review, not in the Library
 ENTRY_SQL = """
 WITH owned AS MATERIALIZED (
   SELECT coalesce(r.user_anime_id, r.auto_anime_id) AS anime_id,
@@ -506,6 +507,7 @@ class Library:
         return f"https://myanimelist.net/anime.php?q={quote(title)}" if title else None
 
     # ------------------------------------------------------------ catalog search
+    # LIMITS-RESULTS[list-length]: the closest matches only (20, or 25 to 40 where a screen asks for more)
     def search_catalog(self, text: str, limit: int = 20) -> list[dict]:
         from ..catalog.match import TitleMatcher
         from ..parsing import ParsedRelease

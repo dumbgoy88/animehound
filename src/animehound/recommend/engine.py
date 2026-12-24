@@ -68,6 +68,7 @@ class RecParams(BaseModel):
     year_min: int | None = None
     year_max: int | None = None
     formats: list[str] = Field(default_factory=list)          # include only these
+    # LIMITS-RESULTS[music]: music videos, unless you ask for that format
     exclude_formats: list[str] = Field(default_factory=lambda: ["MUSIC"])
     min_score: float | None = None                            # 1..10 aggregate
     obscurity: str = "any"                                    # OBSCURITY_LEVELS key
@@ -87,6 +88,7 @@ class RecParams(BaseModel):
     novelty: float = 0.5                                      # 0 familiar .. 1 novel
     genre_strictness: float = 0.0                             # require share of top genres
     weights: dict[str, float] = Field(default_factory=dict)   # user overrides
+    # LIMITS-RESULTS[evidence]: titles with no link to anything you like
     require_evidence: bool = True                             # drop titles with no link to your taste
     name: str | None = None
 
@@ -152,6 +154,7 @@ class Recommender:
             "planned": q("SELECT anime_id FROM user_anime WHERE status='plan_to_watch'"),
         }
 
+    # LIMITS-RESULTS[origin]: anime made outside Japan, unless [classification] include_* allows it
     def _origin_ok(self) -> np.ndarray:
         pol = self.policy
         ok = []
@@ -199,20 +202,26 @@ class Recommender:
             return m
 
         owned_m, watched_m = idmask(st["owned"]), idmask(st["watched"])
+        # LIMITS-RESULTS[origin]: see _origin_ok
         drop("non-Japanese origin (policy)", ~self._origin_ok())
+        # LIMITS-RESULTS[duplicates]: the thinner of two catalog entries for one title
         if F.duplicate is not None:
             drop("duplicate catalog entry", F.duplicate)
         if not p.include_adult:
             drop("adult", F.adult)
+        # LIMITS-RESULTS[unreleased]: titles the catalog lists as not out yet
         drop("unreleased", np.array([s == "UPCOMING" for s in F.status]))
+        # LIMITS-RESULTS[your-decisions]: what you rejected, hid or excluded yourself
         drop("rejected / marked non-anime", idmask(st["rejected"] | st["not_interested"]))
         drop("hidden franchise", np.isin(F.franchise, list(st["hidden_fr"] | set(p.exclude_franchises))))
         drop("excluded titles", idmask(p.exclude_anime))
+        # LIMITS-RESULTS[your-filters]: F / --fresh: nothing from the last list
         if p.avoid_runs > 0:
             recent = {r[0] for r in self.db.query(
                 "SELECT DISTINCT anime_id FROM rec_items WHERE run_id IN "
                 "(SELECT id FROM rec_runs ORDER BY id DESC LIMIT ?)", (p.avoid_runs,))}
             drop(f"shown in the last {p.avoid_runs} run(s)", idmask(recent))
+        # LIMITS-RESULTS[already-known]: watched, rated, decided or owned titles, and other parts of series you know
         if p.mode == "rediscover":
             drop("not owned", ~owned_m)
             drop("already watched", watched_m | idmask(st["rated"]))
@@ -228,11 +237,14 @@ class Recommender:
                 fr = set(F.franchise[owned_m | watched_m | idmask(st["rated"])]) - {0}
                 drop("installment of a franchise you already have", np.isin(F.franchise, list(fr)))
         drop("seed titles", idmask(p.seed_anime))
+        # LIMITS-RESULTS[your-decisions]: tags you hid
         if model.hidden_tags:
             hid = np.asarray((F.X[:, sorted(model.hidden_tags)] > 0).sum(axis=1)).ravel() > 0
             drop("hidden tag", hid)
+        # LIMITS-RESULTS[your-filters]: formats, years, score, popularity, length and tags you asked for
         # --- explicit filters
         fmts = list(p.formats)
+        # LIMITS-RESULTS[mode-filters]: the obscure OVA mode only offers OVA, ONA, specials and films
         if p.mode == "obscure_ova" and not fmts:
             fmts = ["OVA", "ONA", "SPECIAL", "MOVIE"]
         if fmts:
@@ -246,6 +258,7 @@ class Recommender:
             for d in p.decades:
                 dm |= (years >= d) & (years < d + 10)
             drop("decade filter", ~dm)
+        # LIMITS-RESULTS[mode-filters]: the retro mode only offers titles before 2005
         elif p.mode == "retro":
             drop("not retro (before 2005)", ~(years < 2005))
         if p.year_min:
@@ -296,9 +309,11 @@ class Recommender:
             if weights.get(k):
                 total += weights[k] * signals[k]
         total -= weights["negative"] * signals["negative"]
+        # LIMITS-RESULTS[your-filters]: genre strictness, off unless set
         if p.genre_strictness > 0 and ctx.get("top_genres") is not None:
             share = signals["genre_share"]
             drop("genre strictness", share < p.genre_strictness * 0.8)
+        # LIMITS-RESULTS[evidence]: titles with no link to anything you like
         # need *some* evidence of relevance (except special modes)
         if p.require_evidence and p.mode not in ("roulette", "rediscover", "complete", "experimental"):
             evidence = (signals["tag_affinity"] + signals["similar_liked"] + signals["community"]
@@ -538,6 +553,7 @@ class Recommender:
         taken = np.zeros(len(cand), dtype=bool)
         fr_seen: dict[int, int] = {}
         out: list[int] = []
+        # LIMITS-RESULTS[one-per-franchise]: one title per franchise in a list
         fr_limit = 1 if p.franchise_dedupe and p.mode != "complete" else 10**9
         while len(out) < want:
             score = lam * rel - (1 - lam) * max_sim

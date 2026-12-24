@@ -819,6 +819,7 @@ def cmd_ai(app: App, a) -> int:
 
 # ---------------------------------------------------------------- parser
 
+# LIMITS-RESULTS[list-length]: commands print the first 25 to 100 rows; --limit changes that
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="animehound", description="Anime library manager and discovery engine")
     p.add_argument("-v", "--verbose", action="store_true")

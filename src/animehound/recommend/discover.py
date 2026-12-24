@@ -35,6 +35,7 @@ SPECIAL_MODES = ("shelves", "time_machine", "taste_gaps", "seen_sweep")
 SEASONS = ["WINTER", "SPRING", "SUMMER", "FALL"]
 
 
+# LIMITS-RESULTS[shelf-pool]: shelves are cut from the best few hundred matches; a shelf that would hold under 3 is dropped
 def run_special(rec: Recommender, p: RecParams, model: TasteModel, seed: int, save: bool) -> RecResult:
     from .engine import RecResult
     rng = np.random.default_rng(seed)
@@ -383,6 +384,7 @@ def _taste_gaps(rec: Recommender, p: RecParams, model: TasteModel, rng) -> tuple
 
 # ------------------------------------------------------------------ seen sweep
 
+# LIMITS-RESULTS[sweep]: TV, films and ONA only, one per franchise
 def _seen_sweep(rec: Recommender, p: RecParams, model: TasteModel, rng) -> tuple[list[dict], str | None]:
     F = rec.F
     st = rec._state_sets()

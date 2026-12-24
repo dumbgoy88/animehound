@@ -14,6 +14,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 - **sukebei.nyaa.si in torrent search.** The nyaa search (TUI Search tab, GUI Get dialog, `animehound nyaa`) now also queries sukebei.nyaa.si in parallel; results are merged, de-duplicated by info hash and labelled by site. If one site is down the other's results still show, with the error beside them. Settings: `downloads.sukebei` (default on) and `downloads.sukebei_category` (default `1_1`, Art - Anime).
 
+- **[LIMITS.md](LIMITS.md)** lists everything that can leave something out of a list, a search or the recommendations, and how to change it. Each place is marked `LIMITS-RESULTS[name]` in the code, and a test fails when one has no label.
+
 ### Fixed
 
 - **Data integrity:** a write made on a database connection shared between the TUI and one of its workers (e.g. rating a show while a plan applies) silently joined the worker's open transaction and was lost if that transaction rolled back. Statements and transactions on a shared connection are now serialized, and the TUI's apply and Discover workers use their own connections.
