@@ -2,7 +2,7 @@
 
 ## Offline catalog
 
-AnimeHound imports **anime-offline-database by manami-project**. The database is licensed under ODbL 1.0, and rights in the individual contents are licensed under DbCL 1.0. Keep the source and license attribution when sharing the database or derived catalog data, and follow the ODbL notice and share-alike requirements where applicable. [Dataset](https://github.com/manami-project/anime-offline-database) · [License and attribution terms](https://github.com/manami-project/anime-offline-database/blob/master/LICENSE)
+AnimeHound imports the **anime-offline-database**, started by manami-project. The original repository was archived in July 2026; AnimeHound now reads [cedya77's continuation](https://github.com/cedya77/anime-offline-database), which was seeded from the final release and publishes weekly. The database is licensed under ODbL 1.0, and rights in the individual contents are licensed under DbCL 1.0. Keep the source and license attribution when sharing the database or derived catalog data, and follow the ODbL notice and share-alike requirements where applicable. [Original dataset](https://github.com/manami-project/anime-offline-database) · [License and attribution terms](https://github.com/manami-project/anime-offline-database/blob/master/LICENSE)
 
 The importer downloads the minified release JSON from GitHub or reads a local copy. It imports titles and synonyms, recognized provider IDs, anime formats, episode counts, release status and seasons, durations in seconds, aggregate scores, artwork URLs, tags, studios, producers, and related-title links. Origin, metadata confidence, franchise groups, and fallback popularity are derived locally.
 

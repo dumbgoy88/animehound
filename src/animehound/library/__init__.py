@@ -72,7 +72,7 @@ class EntryFilter:
     decade: int | None = None
     format: str | None = None
     unrated: bool = False
-    sort: str = "title"                # title year rating added score
+    sort: str = "title"                # title year rating added score size
     limit: int | None = None
     offset: int = 0
 
@@ -117,7 +117,8 @@ class Library:
             params += [t, t]
         order = {"title": "e.title COLLATE NOCASE", "year": "e.year DESC, e.title",
                  "rating": "e.rating DESC NULLS LAST, e.title", "added": "e.added DESC NULLS LAST",
-                 "score": "e.score DESC NULLS LAST"}.get(f.sort, "e.title COLLATE NOCASE")
+                 "score": "e.score DESC NULLS LAST", "size": "e.bytes DESC NULLS LAST, e.title COLLATE NOCASE",
+                 }.get(f.sort, "e.title COLLATE NOCASE")
         sql = f"SELECT * FROM ({ENTRY_SQL}) e"
         if where:
             sql += " WHERE " + " AND ".join(where)

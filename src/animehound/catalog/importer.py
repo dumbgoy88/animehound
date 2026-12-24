@@ -1,4 +1,4 @@
-"""Import the manami-project anime-offline-database (ODbL 1.0 / DbCL 1.0).
+"""Import the anime-offline-database (ODbL 1.0 / DbCL 1.0), started by manami-project.
 
 The dataset gives ~40k anime with merged cross-provider IDs, synonyms, tags,
 studios, relations and aggregate scores. It is the backbone of the offline
@@ -25,7 +25,9 @@ import httpx
 from ..db import Database
 from .normalize import (GENRE_TAGS, fold, norm_tag, norm_title, origin_from_tags)
 
-AOD_URL = ("https://github.com/manami-project/anime-offline-database/releases/latest/"
+# manami-project archived the original in July 2026 (last release 2026-27). This continuation was seeded from
+# that release, keeps its format and licence, and publishes weekly.
+AOD_URL = ("https://github.com/cedya77/anime-offline-database/releases/latest/"
            "download/anime-offline-database-minified.json")
 
 _SOURCE_PATTERNS: list[tuple[str, re.Pattern]] = [
@@ -176,7 +178,6 @@ def import_offline_db(db: Database, source: Path | dict,
                 db.execute("DELETE FROM anime_titles WHERE anime_id=? AND kind!='user'", (local,))
                 db.execute("DELETE FROM anime_tags WHERE anime_id=? AND source='offline_db'", (local,))
                 db.execute("DELETE FROM anime_studios WHERE anime_id=?", (local,))
-                db.execute("DELETE FROM anime_titles_fts WHERE anime_id=?", (local,))
 
             for prov, pid in ids:
                 db.execute("INSERT OR IGNORE INTO anime_ids(anime_id, provider, provider_id, url) "
@@ -188,16 +189,12 @@ def import_offline_db(db: Database, source: Path | dict,
             titles = {e["title"]: "main"}
             for s in synonyms:
                 titles.setdefault(s, "japanese" if s == jp else "synonym")
-            seen_norm = set()
             for t, kind in titles.items():
                 n = norm_title(t)
                 if not n:
                     continue
                 db.execute("INSERT OR IGNORE INTO anime_titles(anime_id,title,norm,kind) VALUES (?,?,?,?)",
                            (local, t, n, kind))
-                if n not in seen_norm:
-                    seen_norm.add(n)
-                    db.execute("INSERT INTO anime_titles_fts(norm, anime_id) VALUES (?,?)", (n, local))
             for t in set(tag_list):
                 db.execute("INSERT OR IGNORE INTO anime_tags(anime_id, tag_id, source) VALUES (?,?, 'offline_db')",
                            (local, tags.get(t)))
@@ -210,6 +207,11 @@ def import_offline_db(db: Database, source: Path | dict,
             pending_relations.append((local, e.get("relatedAnime", [])))
             if progress and i % 500 == 0:
                 progress(i, len(entries))
+
+        # The search index in one go: removing one title from it means reading all of it, so doing
+        # that per entry made a second import take many minutes.
+        db.execute("DELETE FROM anime_titles_fts")
+        db.execute("INSERT INTO anime_titles_fts(norm, anime_id) SELECT DISTINCT norm, anime_id FROM anime_titles")
 
         # Relations (need every entry's local id first).
         db.execute("DELETE FROM anime_relations WHERE source='offline_db'")
@@ -350,9 +352,76 @@ def _compute_franchises(db: Database) -> None:
         ra, rb = find(a), find(b)
         if ra != rb:
             parent[max(ra, rb)] = min(ra, rb)
+    _merge_renamed_series(db, titles, parent, find)
     db.execute("UPDATE anime SET franchise_id = id")
     db.executemany("UPDATE anime SET franchise_id=? WHERE id=?",
                    [(find(a), a) for a in parent])
+
+
+# "A x B", "A vs B", adverts and collaborations belong to two series at once
+_COLLAB = {"x", "vs", "versus", "meets", "collab", "collaboration", "korabo", "cm", "feat", "ft", "and", "to"}
+
+
+def _shared_name(x: str, y: str) -> bool:
+    """Do two normalized titles share a distinctive chunk that is not at the start?
+    "zoku moonlit garden club" / "moonlit garden club"; "umimonogatari" / "yamamonogatari"."""
+    a, b = x.split(), y.split()
+    if len(_COLLAB & set(a)) != len(_COLLAB & set(b)):
+        return False
+    best = max((" ".join(a[i:i + k]) for i in range(len(a)) for k in range(1, len(a) - i + 1)
+                if a[i:i + k] in [b[j:j + k] for j in range(len(b) - k + 1)]), key=len, default="")
+    if len(best) >= 10 and " " in best and len(best) >= 0.5 * min(len(x), len(y)):
+        return True
+    for s in a:
+        for t in b:
+            n = 0
+            while n < min(len(s), len(t)) and s[-1 - n] == t[-1 - n]:
+                n += 1
+            if n >= 9 and n >= 0.6 * min(len(s), len(t)):
+                return True
+    return False
+
+
+def _merge_renamed_series(db: Database, titles: dict[int, list[str]], parent: dict[int, int], find) -> None:
+    """Second pass for sequels whose title does not start like the first season's.
+
+    Two groups merge when related entries share a distinctive chunk of their title *and* at least half
+    of the smaller group is related to the larger one. A crossover ("Lupin vs Conan") shares both names
+    but only ties one or two members of a large franchise to the other, so it never bridges them."""
+    from collections import defaultdict
+    pairs = [(a, b) for a, b in db.query("SELECT anime_id, related_id FROM anime_relations")]
+    for _ in range(3):
+        members: dict[int, set[int]] = defaultdict(set)
+        for a in titles:
+            members[find(a)].add(a)
+        touch: dict[tuple[int, int], set[int]] = defaultdict(set)
+        named: set[tuple[int, int]] = set()
+        for a, b in pairs:
+            ra, rb = find(a), find(b)
+            if ra == rb:
+                continue
+            key = (min(ra, rb), max(ra, rb))
+            touch[key] |= {a, b}
+            if key not in named and any(x.isascii() and y.isascii() and _shared_name(x, y)
+                                        for x in titles.get(a, []) for y in titles.get(b, [])):
+                named.add(key)
+        merged = False
+        partners: dict[int, set[int]] = defaultdict(set)
+        for ra, rb in named:
+            partners[ra].add(rb)
+            partners[rb].add(ra)
+        for ra, rb in sorted(named):
+            small, big = sorted((ra, rb), key=lambda r: len(members[r]))
+            tied = len(touch[(ra, rb)] & members[small])
+            # a small group that fits several large ones equally well is a crossover: leave it alone
+            if sum(len(members[o]) > 12 for o in partners[small]) > 1:
+                continue
+            if tied >= 0.5 * max(1, len(members[small])) and len(members[small]) <= 40 and find(ra) != find(rb):
+                x, y = find(ra), find(rb)
+                parent[max(x, y)] = min(x, y)
+                merged = True
+        if not merged:
+            break
 
 
 def _compute_popularity_rank(db: Database) -> None:

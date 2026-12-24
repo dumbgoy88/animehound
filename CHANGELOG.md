@@ -18,6 +18,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Fixed
 
+- **The anime catalog was frozen at July 2026.** The database it came from was archived; updates now come from its maintained continuation.
+- **Updating the catalog** took many minutes because the search index was rewritten one title at a time (now under a minute).
+- **Franchises**: sequels whose title starts differently (Zoku …) count as the same series again.
+- **Library** "size on disk" sorted by title.
 - **Data integrity:** a write made on a database connection shared between the TUI and one of its workers (e.g. rating a show while a plan applies) silently joined the worker's open transaction and was lost if that transaction rolled back. Statements and transactions on a shared connection are now serialized, and the TUI's apply and Discover workers use their own connections.
 - **Crash recovery** now runs under the apply lock, so it can never mistake a plan that starts applying at that moment for an interrupted one, and background workers never run it.
 - **Terminal escape injection:** Rich and Textual only strip a few control characters, so a file, torrent or bot name containing ESC/C1 sequences reached the terminal (OSC 52 clipboard writes, window titles, Kitty graphics commands). They are stripped from everything the TUI and CLI show. Destination names also drop C1 controls and bidi overrides.

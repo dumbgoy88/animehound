@@ -21,7 +21,7 @@ and recommends what to watch next, explaining why.</p>
 
 | | |
 | --- | --- |
-| 🔎 **Knows anime when it sees it** | Parses messy fansub and scene names (`[Group] Show - 01v2 [1080p]`, `Show.S01E04.1080p.CR.WEB-DL.JPN`, `Show 2006+2009+Movie`), matches them against the [manami offline database](https://github.com/manami-project/anime-offline-database), and separates anime from live action, Western cartoons, games and music, with confidence scores and reasons. |
+| 🔎 **Knows anime when it sees it** | Parses messy fansub and scene names (`[Group] Show - 01v2 [1080p]`, `Show.S01E04.1080p.CR.WEB-DL.JPN`, `Show 2006+2009+Movie`), matches them against the [anime-offline-database](https://github.com/cedya77/anime-offline-database), and separates anime from live action, Western cartoons, games and music, with confidence scores and reasons. |
 | 🗂️ **Organizes without fear** | Every plan is a dry run first. Hardlinks by default (zero extra space, torrents keep seeding), then reflinks, then copies only with approval. Every operation is journaled, never overwrites, and can be rolled back. |
 | 🧲 **Torrent-client aware** | Reads (never writes) qBittorrent, Transmission, Deluge and rTorrent so it knows what is still seeding. |
 | 💞 **Recommendations that explain themselves** | Taste profiles from your ratings, tags and feedback; 14 discovery modes (hidden gems, deep cuts, retro, mood, staff, "more like this"…); diversity and franchise de-duplication; *fresh runs* that never repeat the last list. |
