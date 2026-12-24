@@ -54,7 +54,7 @@ ids AS MATERIALIZED (SELECT anime_id FROM owned UNION SELECT anime_id FROM user_
 SELECT a.id, a.title, a.title_english, a.title_japanese, a.format, a.year, a.episodes, a.score,
        a.popularity_rank, a.franchise_id, a.thumbnail_url, a.picture_url, a.origin_country,
        o.n_releases, o.n_videos, o.bytes, o.added, o.n_present, o.n_unavailable, o.root_kinds,
-       u.status, u.rating, u.favorite, u.not_interested, u.exclude_training, u.notes, u.episodes_watched,
+       u.status, u.rating, u.favorite, u.not_interested, u.exclude_training, u.notes, u.episodes_watched, u.updated_at AS touched,
        (o.anime_id IS NOT NULL) AS owned
 FROM ids JOIN anime a ON a.id = ids.anime_id
 LEFT JOIN owned o ON o.anime_id = a.id
@@ -73,7 +73,7 @@ class EntryFilter:
     decade: int | None = None
     format: str | None = None
     unrated: bool = False
-    sort: str = "title"                # title year rating added score size
+    sort: str = "title"                # title year rating added score size recent progress left
     limit: int | None = None
     offset: int = 0
 
@@ -82,6 +82,7 @@ class Library:
     def __init__(self, db: Database, limits: LimitSettings | None = None):
         self.db = db
         self.limits = limits or LimitSettings()
+        self.medium = db.kv_get("medium") or "anime"
 
     @property
     def _entry_sql(self) -> str:
@@ -126,6 +127,9 @@ class Library:
         order = {"title": "e.title COLLATE NOCASE", "year": "e.year DESC, e.title",
                  "rating": "e.rating DESC NULLS LAST, e.title", "added": "e.added DESC NULLS LAST",
                  "score": "e.score DESC NULLS LAST", "size": "e.bytes DESC NULLS LAST, e.title COLLATE NOCASE",
+                 "recent": "e.touched DESC NULLS LAST", "progress": "e.episodes_watched DESC NULLS LAST, e.title",
+                 "left": "CASE WHEN e.episodes_watched>0 AND e.status IN ('watching','on_hold') "
+                         "THEN e.episodes-e.episodes_watched END DESC NULLS LAST, e.title",
                  }.get(f.sort, "e.title COLLATE NOCASE")
         sql = f"SELECT * FROM ({self._entry_sql}) e"
         if where:
@@ -494,6 +498,14 @@ class Library:
         ("livechart", "LiveChart", "https://www.livechart.me/anime/{}"),
         ("simkl", "Simkl", "https://simkl.com/anime/{}"),
     ]
+    MANGA_URLS = [
+        ("mangabaka", "MangaBaka", "https://mangabaka.org/{}"),
+        ("mal", "MyAnimeList", "https://myanimelist.net/manga/{}"),
+        ("anilist", "AniList", "https://anilist.co/manga/{}"),
+        ("mangaupdates", "MangaUpdates", "https://www.mangaupdates.com/series/{}"),
+        ("kitsu", "Kitsu", "https://kitsu.app/manga/{}"),
+        ("animeplanet", "Anime-Planet", "https://www.anime-planet.com/manga/{}"),
+    ]
 
     def external_links(self, anime_id: int) -> list[tuple[str, str]]:
         """(site, url) for every known provider id, best first. Includes ids from
@@ -505,7 +517,8 @@ class Library:
                 (anime_id, anime_id, anime_id)):
             ids.setdefault(prov, pid)
         from urllib.parse import quote
-        return [(name, tpl.format(quote(str(ids[p]), safe=""))) for p, name, tpl in self.URL_TEMPLATES if p in ids]
+        sites = self.MANGA_URLS if self.medium == "manga" else self.URL_TEMPLATES
+        return [(name, tpl.format(quote(str(ids[p]), safe=""))) for p, name, tpl in sites if p in ids]
 
     def best_url(self, anime_id: int) -> str | None:
         links = self.external_links(anime_id)
@@ -513,7 +526,7 @@ class Library:
             return links[0][1]
         from urllib.parse import quote
         title = self.db.scalar("SELECT title FROM anime WHERE id=?", (anime_id,))
-        return f"https://myanimelist.net/anime.php?q={quote(title)}" if title else None
+        return f"https://myanimelist.net/{'manga' if self.medium == 'manga' else 'anime'}.php?q={quote(title)}" if title else None
 
     # ------------------------------------------------------------ catalog search
     # LIMITS-RESULTS[list-length]: the closest matches only (20, or 25 to 40 where a screen asks for more)

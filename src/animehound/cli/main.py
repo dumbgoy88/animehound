@@ -87,8 +87,15 @@ def cmd_catalog(app: App, a) -> int:
             task = p.add_task("Importing offline anime database", total=None)
             stats = app.update_catalog(progress=lambda i, n: p.update(task, completed=i, total=n), source=a.file)
         con.print(stats)
+    elif a.action == "details":
+        con.print(app.update_details(a.file, progress=lambda m: con.print(f"[dim]{m}…[/dim]")))
     elif a.action == "info":
+        from ..recommend import fans
+        model = fans.load(app.db)
         con.print({"entries": app.db.scalar("SELECT count(*) FROM anime"),
+                   "details": app.db.kv_get("catalog.details") or "not imported (animehound catalog details)",
+                   "fan_model": f"{model.n} titles, built {model.built_at}" if model else
+                   "not installed (scripts/build_fan_model.py)",
                    "offline_db": app.db.kv_get("catalog.offline_db.last_update"),
                    "license": app.db.kv_get("catalog.offline_db.license"),
                    "enriched_anilist": app.db.scalar("SELECT count(*) FROM anime_enrichment WHERE provider='anilist' "
@@ -114,7 +121,7 @@ def cmd_limits(app: App, a) -> int:
             return 2
         for n in names:
             if switch(app.settings, n, a.action == "on"):
-                con.print(f"{n}: {a.action}")
+                con.print(f"{n}: {a.action}" + (f" ({BY_NAME[n].note})" if BY_NAME[n].note else ""), markup=False)
             else:
                 err.print(f"{n} has no switch: {BY_NAME[n].fixed}", markup=False)
         app.save_settings()
@@ -126,6 +133,57 @@ def cmd_limits(app: App, a) -> int:
         t.add_row(x.name, f"[{colors.get(s, 'dim')}]{s}[/]", x.what + (f" ({x.fixed})" if x.fixed else ""))
     con.print(t)
     con.print("turn one off with: animehound limits off NAME   (or: off all, on NAME)")
+    return 0
+
+
+def cmd_manga(app: App, a) -> int:
+    """The manga catalog and reading list (everything else: animehound --manga recommend, library, rate...)."""
+    m = app if app.medium == "manga" else App(paths=app.paths, recover=False, medium="manga")
+    if a.action == "update":
+        from ..manga.catalog import download_dump, import_dump
+        if a.file:
+            path, date = Path(a.file), ""
+        else:
+            with Progress(TextColumn("{task.description}"), BarColumn(), TimeElapsedColumn(), console=con) as p:
+                task = p.add_task("Downloading the MangaBaka catalog", total=None)
+                path, date = download_dump(app.paths.cache_dir / "mangabaka",
+                                           lambda d, n: p.update(task, completed=d, total=n))
+        con.print(import_dump(m.db, path, date=date, limits=app.settings.limits, progress=lambda s: con.print(f"[dim]{s}…[/dim]")))
+        if not a.file:
+            path.unlink(missing_ok=True)
+        return 0
+    if not m.catalog_ready():
+        err.print("no manga catalog yet: animehound manga update")
+        return 1
+    if a.action == "import":
+        if not a.file:
+            err.print("which backup? animehound manga import FILE.tachibk")
+            return 2
+        from ..manga.backup import import_reading, read_backup
+        r = import_reading(m.db, read_backup(a.file))
+        con.print(f"{r['series']} series on your reading list {r['by_status']}")
+        if r["unmatched"]:
+            con.print("not recognised: " + "; ".join(r["unmatched"]), markup=False)
+        return 0
+    con.print({"catalog": m.db.kv_get("catalog.manga"), "reading_list": m.db.scalar("SELECT count(*) FROM user_anime"),
+               "chapters_read": m.db.scalar("SELECT sum(episodes_watched) FROM user_anime")})
+    return 0
+
+
+def cmd_backtest(app: App, a) -> int:
+    from ..recommend.backtest import backtest
+    con.print("Hiding each title you love, with everything related to it, and looking up where it ranks…")
+    b = backtest(app.recommender(), limit=a.limit)
+    if not b.ranks:
+        con.print("nothing to test yet: rate a few titles 8 or higher")
+        return 1
+    n = len(b.ranks)
+    con.print(f"{n} titles against a catalog of {b.pool:,}: median place {b.median:,}")
+    for k in (20, 50, 100, 250, 1000):
+        con.print(f"  in the top {k:<5}{b.hits(k):>3} of {n}")
+    if a.verbose or a.all:
+        for rank, title in b.ranks:
+            con.print(f"{rank:>7,}  {title}", markup=False)
     return 0
 
 
@@ -435,11 +493,28 @@ def cmd_recommend(app: App, a) -> int:
     for w in a.weight or []:
         k, _, v = w.partition("=")
         weights[k.strip()] = float(v)
+    asked = {}
+    if a.query:
+        from ..recommend.features import load_features
+        from ..recommend.query import parse
+
+        def title(name):
+            hit = app.library.search_catalog(name, 1)
+            return (hit[0]["id"], hit[0]["title"]) if hit and hit[0]["score"] >= 0.8 else None
+        req = parse(" ".join(a.query), load_features(app.db).tag_norm_col, title, app.medium,
+                    mood_words=app.settings.limits.mood_words)
+        asked = dict(req.params)
+        if req.seeds:
+            asked.update(seed_anime=req.seeds, mode="more_like" if a.mode in ("general", "shelves") else a.mode)
+        if req.understood or req.problems:
+            con.print(" · ".join(req.understood + req.problems), style="dim", markup=False)
     p = RecParams(mode=a.mode, count=a.count, seed=a.seed, seed_anime=a.like or [], mood_tags=a.mood or [],
                   decades=a.decade or [], obscurity=a.obscurity, formats=a.format or [],
                   year_min=a.year_min, year_max=a.year_max, min_score=a.min_score,
                   include_owned_unwatched=a.include_owned, profiles=a.profile or [], diversity=a.diversity,
                   name=a.name, weights=weights, exclude_tags=a.exclude_tag or [], include_tags=a.include_tag or [], avoid_runs=a.fresh)
+    if asked:
+        p = p.model_copy(update=asked)
     if a.save_preset:
         app.db.execute("INSERT INTO presets(kind, name, params) VALUES ('discovery', ?, ?) ON CONFLICT(kind, name) "
                        "DO UPDATE SET params=excluded.params", (a.save_preset, p.model_dump_json()))
@@ -459,15 +534,16 @@ def _print_recs(app: App, a, p) -> int:
         if ex.get("shelf") and ex["shelf"] != shelf:
             shelf = ex["shelf"]
             con.print(f"\n[bold magenta]{escape(shelf)}[/bold magenta]")
+        fit = f"fit {ex['match']}% · " if ex.get("match") else ""
         con.print(f"[bold]{it['rank']:>4}. {escape(it['title'])}[/bold] ({it['year'] or '?'}, {it['format']}) "
-                  f"[dim]match {it['score']:.2f} · id {it['anime_id']}[/dim]")
+                  f"[dim]{fit}id {it['anime_id']}[/dim]")
         for r in ex["reasons"][:3]:
             con.print(f"        • {escape(r)}")
         if a.verbose and ex["mismatches"]:
             con.print(f"        [yellow]⚠ {escape('; '.join(ex['mismatches']))}[/yellow]")
     if res.note:
         con.print(f"[yellow]{escape(res.note)}[/yellow]")
-    con.print(f"[dim]run #{res.run_id}. Scores are heuristic match scores, not probabilities. "
+    con.print(f"[dim]run #{res.run_id}. Fit is a heuristic score, not a probability. "
               f"Review quickly in the TUI: animehound-tui[/dim]")
     return 0
 
@@ -849,6 +925,7 @@ def cmd_ai(app: App, a) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="animehound", description="Anime library manager and discovery engine")
     p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("--manga", action="store_true", help="work on the manga catalog and reading list (recommend, library, rate, ...)")
     sub = p.add_subparsers(dest="cmd")
 
     s = sub.add_parser("doctor", help="check environment and configuration")
@@ -857,15 +934,26 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_setup)
 
     s = sub.add_parser("catalog", help="offline catalog management")
-    s.add_argument("action", choices=["update", "info", "search"])
+    s.add_argument("action", choices=["update", "details", "info", "search"])
     s.add_argument("query", nargs="*")
-    s.add_argument("--file", help="import from a local anime-offline-database JSON instead of downloading")
+    s.add_argument("--file", help="import from a local anime-offline-database JSON (or, for details, a folder with the "
+                                  "dataset's CSV files) instead of downloading")
     s.set_defaults(fn=cmd_catalog)
 
     s = sub.add_parser("limits", help="everything that can leave results out, and switches for it")
     s.add_argument("action", choices=["list", "off", "on"], nargs="?", default="list")
     s.add_argument("names", nargs="*", metavar="NAME", help="limit names, or: all")
     s.set_defaults(fn=cmd_limits)
+
+    s = sub.add_parser("manga", help="manga catalog and reading list; other commands work on it with --manga")
+    s.add_argument("action", choices=["update", "import", "info"], nargs="?", default="info")
+    s.add_argument("file", nargs="?", help="import: a Mihon / Tachiyomi / Suwayomi backup (.tachibk); update: a MangaBaka series.sqlite")
+    s.set_defaults(fn=cmd_manga)
+
+    s = sub.add_parser("backtest", help="how well do the recommendations know you? (hides titles you love and looks for them)")
+    s.add_argument("--limit", type=int, default=60)
+    s.add_argument("--all", action="store_true", help="list every title with its place")
+    s.set_defaults(fn=cmd_backtest)
 
     s = sub.add_parser("roots", help="manage library roots")
     s.add_argument("action", choices=["list", "add", "remove"], nargs="?", default="list")
@@ -955,6 +1043,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_rate)
 
     s = sub.add_parser("recommend", help="generate recommendations")
+    s.add_argument("query", nargs="*", help="filters in plain words: \"cozy, 90s, no mecha\", \"like Nichijou\", \"movie 8+\"")
     s.add_argument("--mode", default="general", choices=["general", "more_like", "combined", "hidden_gems", "retro",
                                                          "obscure_ova", "deep_cuts", "staff", "mood", "experimental",
                                                          "roulette", "contrasting", "rediscover", "complete",
@@ -1105,18 +1194,24 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+MANGA_COMMANDS = {"recommend", "library", "rate", "tags", "profiles", "backtest", "manga"}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     a = parser.parse_args(argv)
-    app = App()
+    app = App(medium="manga") if a.manga else App()
     setup_logging(app.paths, a.verbose)
+    if a.manga and a.cmd not in MANGA_COMMANDS:
+        err.print(f"--manga works with: {', '.join(sorted(MANGA_COMMANDS))}")
+        return 2
     if not a.cmd:
         if env_display_available():
             from ..gui.app import main as gui_main
             return gui_main()
         parser.print_help()
         return 0
-    if not app.settings.limits.list_length and getattr(a, "limit", None) and a.cmd != "enrich" \
+    if not app.settings.limits.list_length and getattr(a, "limit", None) and a.cmd not in ("enrich", "backtest") \
             and not any(x == "--limit" or x.startswith("--limit=") for x in (argv if argv is not None else sys.argv[1:])):
         a.limit = 1_000_000
     try:

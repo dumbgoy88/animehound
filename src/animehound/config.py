@@ -178,12 +178,16 @@ class LimitSettings(BaseModel):
     already_known: bool = True
     evidence: bool = True
     one_per_franchise: bool = True
+    resting: bool = True
+    mood_words: bool = True
     music: bool = True
     shelf_pool: bool = True
     sweep: bool = True
     not_anime: bool = True
     list_length: bool = True
     tmdb_adult: bool = True
+    manga_types: bool = True
+    manga_min_ratings: bool = True
 
 
 class PlayerSettings(BaseModel):

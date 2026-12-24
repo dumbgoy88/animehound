@@ -54,6 +54,16 @@ EmptyState {{ height: 1; color: {MUTED}; padding: 0 1; background: {PANEL}; }}
 .bar {{ height: auto; padding: 0 1; }}
 .bar Input {{ width: 1fr; }}
 .bar Select {{ width: 24; }}
+#manga-setup {{ height: auto; padding: 1 2; margin: 0 1; background: {PANEL}; border-left: thick {PEACH}; }}
+#rc-mode {{ width: 40; }}
+#rc-count {{ width: 16; }}
+#rc-obs {{ width: 21; }}
+#rc-hint {{ height: 1; padding: 0 1; }}
+#rc-top {{ height: auto; }}
+#rc-top .cover {{ margin: 0 2 1 0; }}
+#rc-facts {{ width: 1fr; height: auto; padding: 1 0 0 0; }}
+.tight #rc-count, .tight #rc-obs {{ display: none; }}
+.stacked #rc-top {{ layout: vertical; }}
 .title {{ color: {PINK}; text-style: bold; }}
 .muted {{ color: {MUTED}; }}
 ModalScreen {{ align: center middle; background: {BG} 75%; }}

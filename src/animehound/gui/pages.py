@@ -1009,7 +1009,7 @@ class RecommendPage(Page):
         f.addWidget(QLabel("Obscurity"))
         f.addWidget(self.obs)
         self.extra = QLineEdit()
-        self.extra.setPlaceholderText("mood tags, decades (1990), seed anime ids, a year for time_machine…")
+        self.extra.setPlaceholderText("in plain words: cozy, 90s, no mecha, under 13 eps · like Nichijou · movie 8+")
         self.extra.returnPressed.connect(self.run)
         f.addWidget(self.extra, 1)
         self.div = QSpinBox()
@@ -1044,7 +1044,7 @@ class RecommendPage(Page):
         split = QSplitter()
         self.model = DictTableModel([
             ("rank", "#"), ("shelf", "Shelf"), ("title", "Title"), ("year", "Year"), ("format", "Fmt"), ("episodes", "Eps"),
-            ("score", "Match", lambda v, r: f"{v:.2f}"), ("status", "Decision"),
+            ("fit", "Fit", lambda v, r: f"{v}%" if v else ""), ("status", "Decision"),
             ("why", "Top reason")])
         self.model.icon_fn = lambda r: self._icon(r)
         self.model.color_fn = lambda r, k: STATUS_COLORS.get(r["status"]) if k == "status" else None
@@ -1096,23 +1096,26 @@ class RecommendPage(Page):
 
     def params(self, seeds=None):
         from ..recommend.engine import RecParams
-        moods, decades, ids, year = [], [], list(seeds or []), None
-        for part in [x.strip() for x in self.extra.text().replace("|", ",").split(",") if x.strip()]:
-            if self.mode.currentText() == "time_machine" and part.isdigit() and len(part) == 4:
-                year = int(part)
-            elif part.isdigit() and len(part) == 4 and part.endswith("0"):
-                decades.append(int(part))
-            elif part.isdigit():
-                ids.append(int(part))
-            else:
-                moods.append(part)
+        from ..recommend.features import load_features
+        from ..recommend.query import parse
+
+        def title(name):
+            hit = self.core.library.search_catalog(name, 1)
+            return (hit[0]["id"], hit[0]["title"]) if hit and hit[0]["score"] >= 0.8 else None
+        text = self.extra.text().strip()
+        asked = parse(text, load_features(self.core.db).tag_norm_col, title,
+                      mood_words=self.core.settings.limits.mood_words) if text else None
+        ids = list(seeds or []) or (asked.seeds if asked else [])
+        mode = self.mode.currentText()
+        if asked and asked.seeds and mode not in ("more_like", "combined"):
+            mode = "more_like"
+        self.understood = " · ".join(asked.understood + asked.problems) if asked else ""
         try:
             count = max(1, int(self.count.currentText()))
         except ValueError:
             count = 50
-        return RecParams(mode=self.mode.currentText(), count=count, obscurity=self.obs.currentText(),
-                         mood_tags=moods, decades=decades, seed_anime=ids, diversity=self.div.value() / 100,
-                         seed=self.seed.value() or None, year_min=year, year_max=year)
+        return RecParams(**{"obscurity": self.obs.currentText(), **(asked.params if asked else {}), "mode": mode, "count": count,
+                            "seed_anime": ids, "diversity": self.div.value() / 100, "seed": self.seed.value() or None})
 
     def run_fresh(self):
         self.run(avoid_runs=1)
@@ -1124,8 +1127,8 @@ class RecommendPage(Page):
 
         def done(res):
             self.run_id = res.run_id
-            self.note.setText(res.note or "")
             self.activate()
+            self.note.setText("  ".join(x for x in (self.understood, res.note) if x))
         run_bg(self, lambda core, prog: core.recommender().run(p), done)
 
     def reload(self):
@@ -1139,6 +1142,7 @@ class RecommendPage(Page):
         for i in items:
             i["why"] = (i["explanation"].get("reasons") or [""])[0]
             i["shelf"] = i["explanation"].get("shelf") or ""
+            i["fit"] = i["explanation"].get("match") or 0
         cur = self.table.current_row()
         self.model.set_rows(items)
         self.table.setColumnHidden(1, not any(i["shelf"] for i in items))
@@ -1166,14 +1170,13 @@ class RecommendPage(Page):
         self.detail.setHtml(
             f"<h2 style='color:{PINK}'>{_h(r['title'])}</h2><p>{r['format']} · {r['year'] or '?'} · {r.get('episodes') or '?'} eps"
             f" · aggregate {f"{r['agg_score']:.1f}" if r.get('agg_score') else '–'} · popularity: {pop_label(pct)}</p>"
-            f"<p><b>Match score {r['score']:.2f}</b> (heuristic) · metadata confidence "
-            f"{ex.get('metadata_confidence')}</p><b>Why</b><ul>" + "".join(f"<li>{_h(x)}</li>" for x in ex.get("reasons", [])) +
-            "</ul>" + ("<b style='color:#f0d070'>Possible mismatches</b><ul>" + "".join(f"<li>{x}</li>" for x in ex["mismatches"])
+            + (f"<p><b>Fit {ex['match']}%</b></p>" if ex.get("match") else "") +
+            "<ul>" + "".join(f"<li>{_h(x)}</li>" for x in ex.get("reasons", [])) +
+            f"</ul><p>{_h((d.get('synopsis') or '')[:1200])}</p>" + ("<b style='color:#f0d070'>Possible mismatches</b><ul>" + "".join(f"<li>{x}</li>" for x in ex["mismatches"])
                        + "</ul>" if ex.get("mismatches") else "") +
             f"<p><b>Matching tags</b>: {_h(', '.join(ex.get('matching_tags', [])))}<br><b>Related in your library</b>: "
             f"{_h(', '.join(ex.get('related_library', []))) or '–'}<br><b>Sources</b>: {', '.join(ex.get('sources', []))}</p>"
             f"<table><tr><th align=left>signal</th><th>value</th><th>weighted</th></tr>{sig}</table>"
-            f"<p>{_h((d.get('synopsis') or '')[:1200])}</p>"
             f"<p style='color:{MUTED}'>{', '.join(d.get('provider_tags', [])[:30])}</p>" +
             "<p>" + " · ".join(f"<a href='{u}'>{n}</a>" for n, u in self.core.library.external_links(r["anime_id"]))
             + "</p>")

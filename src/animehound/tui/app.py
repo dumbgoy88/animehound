@@ -20,7 +20,8 @@ from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.screen import ModalScreen
+from textual.screen import ModalScreen, Screen
+from textual.suggester import Suggester
 from textual.widgets import (Button, DataTable, Footer, Header, Input, Label, Markdown, ProgressBar, RichLog,
                              Select, Static, TabbedContent, TabPane)
 
@@ -50,7 +51,7 @@ MASCOT_MOODS = ("default", "idle", "sleep", "scanning", "searching", "match", "r
 HELP = """
 # AnimeHound keys
 
-**Global**: `1`/`F1` Dashboard · `2`/`F2` Library · `3`/`F3` Review · `4`/`F4` Organize · `5`/`F5` Discover · `6`/`F6` Duplicates · `7`/`F7` History · `8`/`F8` Search · `?` help · `ctrl+p` command palette (every action, Megawan toggles) · `q` quit
+**Global**: `M` manga mode · `C` update the anime catalog · `1`/`F1` Dashboard · `2`/`F2` Library · `3`/`F3` Review · `4`/`F4` Organize · `5`/`F5` Discover · `6`/`F6` Duplicates · `7`/`F7` History · `8`/`F8` Search · `?` help · `ctrl+p` command palette (every action, Megawan toggles) · `q` quit
 
 
 **Lists**: `j/k` move · `g/G` or `home/end` top/bottom · `space` select · `ctrl+a` select all visible · `/` search · `esc` clear selection
@@ -67,11 +68,13 @@ The status and sort pickers (filters: favourites, unrated, not on disk; sort by 
 **Organize**: `n` new plan · `A` approve safe (hardlink/reflink/symlink, whole plan) · `Y` approve ALL incl. copies (asks) · `a` approve selected · `r` reject selected
 `ctrl+x` apply approved (asks to confirm) · `u` rollback this plan
 
-**Discover (rapid review)**: `enter`/`R` run · `y` accept · `n` reject · `w` watchlist · `s` skip · `h` hide franchise
-`m` more like this · `l` less like this · `x` not anime · `v` already watched · `r` + digit seen it and rate · `o` open info page · `u` undo
-Quick picks: **tonight** (short things you already own but haven't watched) · **short binge** (≤ 13 episodes) · **movie night** · **surprise me** · **80s & 90s** — the mode you used last is remembered
-Modes: **shelves** (rows: because you liked…, studios, themes, movie night, short binges…) · **seen_sweep** (famous titles: mark what you've seen) · **time_machine** (best of a year by season; type a year, or get a random one you've barely explored) · **taste_gaps** (themes, studios, decades you've under-explored)
-`D` download: search nyaa (→ your torrent client) and XDCC · `ctrl+d` downloads & progress
+**Discover**: `y` want to watch · `n` not interested · `v` know it already · `r` + digit know it and rate it (0 = 10) · `m` / `l` more / less like this
+`R` new picks · `F` new picks without anything from the last list · `[` / `]` earlier / later lists · `u` undo · `s` skip · `h` hide the franchise · `x` not anime · `o` web page · `D` download
+`/` filter in plain words: *cozy, 90s, no mecha, under 13 eps* · *movie 8+* · *hidden gems* · *2005+* · *like Hidamari Sketch* (→ finishes a word)
+Titles you leave undecided three times rest for a few weeks, so `R` keeps bringing new ones
+
+**Manga mode** (`M`, and `M` again to leave): the same Discover for manga, and `2` your reading list · `I` import a Mihon / Tachiyomi / Suwayomi backup · `C` get or update the manga catalog
+`ctrl+d` downloads & progress
 
 **Search**: type a name, `enter` searches nyaa and XDCC at once; results show as each answers · `ctrl+t` cycles both / nyaa only / XDCC only (remembered)
 `enter` on a result gets it (asks first) · `ctrl+f` back to the search box · dimmed rows are ones you already have
@@ -79,7 +82,7 @@ Torrents picked while the client is closed wait in `ctrl+d` and go out once it's
 
 **What can leave results out**: `ctrl+p` and type *limit* to see and switch each limit; `animehound limits` lists them all, LIMITS.md explains them
 
-Scores are heuristic match scores, not probabilities.
+"Fit" is a heuristic score, not a probability.
 """
 
 
@@ -720,6 +723,11 @@ class ListPane(Vertical):
         Binding("left", "focus_table", show=False),
     ]
 
+    @property
+    def core(self) -> Core:
+        """The library this pane shows: the manga one inside manga mode, otherwise the app's."""
+        return getattr(self.screen, "medium_core", None) or self.app.core
+
     def _side(self):
         q = self.query("#detail, #side")
         return q.first() if q else None
@@ -839,7 +847,7 @@ def cover_widget(id_: str):
 
 def show_cover(pane, widget_id: str, anime_id: int) -> None:
     """Load cover art in a worker thread, then display it (Kitty graphics when available)."""
-    core = pane.app.core
+    core = getattr(pane, "core", None) or pane.app.core
     if CoverImage is None or core.settings.tui_covers == "off":
         return
     url = core.db.scalar("SELECT coalesce(picture_url, thumbnail_url) FROM anime WHERE id=?", (anime_id,))
@@ -1037,12 +1045,16 @@ class Dashboard(VerticalScroll):
             watch.update(table)
 
 
+READING = {"watching": "reading", "completed": "finished", "on_hold": "paused", "plan_to_watch": "plan to read",
+           "dropped": "dropped"}
+
+
 class LibraryPane(ListPane):
     BINDINGS = ListPane.BINDINGS + [
         Binding("r", "start_rating", "Rate"), Binding("f", "fav", "Fav"), Binding("w", "status('completed')", "Done"),
         Binding("p", "status('plan_to_watch')", "Plan"), Binding("d", "status('dropped')", "Drop"),
         Binding("t", "tag(1)", "Tag"), Binding("T", "tag(-1)", show=False), Binding("x", "exclude", show=False),
-        Binding("slash", "search", "Search"), Binding("o", "open", "Folder"), Binding("P", "play", "Play next"),
+        Binding("slash", "search", "Search"), Binding("o", "open", "Open"), Binding("P", "play", "Play next"),
         Binding("e", "episodes", "Episodes"), Binding("D", "get", "Download"),
         Binding("y", "copy('title')", "Copy title", show=False), Binding("Y", "copy('path')", "Copy path", show=False),
         Binding("ctrl+r", "reload", show=False),
@@ -1052,12 +1064,19 @@ class LibraryPane(ListPane):
         yield Static("", id="rate-banner")
         with Horizontal(classes="bar"):
             yield Input(placeholder="fuzzy search (/)", id="lib-search")
-            saved = self.app.core.db.kv_get("tui.library_view") or {}
-            statuses = [("all", "all"), ("unwatched", "unwatched"), ("completed", "completed"),
-                        ("watching", "watching"), ("plan", "plan_to_watch"), ("dropped", "dropped"),
-                        ("favourites", "favorites"), ("unrated", "unrated"), ("not on disk", "not_owned")]
-            sorts = [("title", "title"), ("year", "year"), ("rating", "rating"), ("recently added", "added"),
-                     ("size on disk", "size"), ("score", "score")]
+            saved = self.core.db.kv_get("tui.library_view") or {}
+            if self.core.medium == "manga":
+                statuses = [("all", "all"), ("reading", "watching"), ("paused", "on_hold"), ("finished", "completed"),
+                            ("plan to read", "plan_to_watch"), ("dropped", "dropped"), ("favourites", "favorites"),
+                            ("unrated", "unrated")]
+                sorts = [("title", "title"), ("recently read", "recent"), ("most read", "progress"),
+                         ("most left to read", "left"), ("year", "year"), ("rating", "rating"), ("score", "score")]
+            else:
+                statuses = [("all", "all"), ("unwatched", "unwatched"), ("completed", "completed"),
+                            ("watching", "watching"), ("plan", "plan_to_watch"), ("dropped", "dropped"),
+                            ("favourites", "favorites"), ("unrated", "unrated"), ("not on disk", "not_owned")]
+                sorts = [("title", "title"), ("year", "year"), ("rating", "rating"), ("recently added", "added"),
+                         ("size on disk", "size"), ("score", "score")]
             st, so = saved.get("status", "all"), saved.get("sort", "title")
             yield Select(statuses, value=st if st in dict(statuses).values() else "all", id="lib-status",
                          allow_blank=False)
@@ -1069,13 +1088,16 @@ class LibraryPane(ListPane):
             yield VerticalScroll(cover_widget("lib-cover"), Static("", id="lib-detail"), id="detail")
 
     def on_mount(self) -> None:
-        self.table.add_columns("title", "year", "fmt", "eps", "status", "★", "rating", "size", "tags")
+        if self.core.medium == "manga":
+            self.table.add_columns("title", "year", "type", "read", "status", "★", "rating", "tags")
+        else:
+            self.table.add_columns("title", "year", "fmt", "eps", "status", "★", "rating", "size", "tags")
         self.query_one("#rate-banner").display = False
         self.reload()
 
     def reload(self) -> None:
         from ..library import EntryFilter
-        core: Core = self.app.core
+        core: Core = self.core
         text = self.query_one("#lib-search", Input).value or None
         st = self.query_one("#lib-status", Select).value
         sort = self.query_one("#lib-sort", Select).value
@@ -1103,6 +1125,12 @@ class LibraryPane(ListPane):
         for r in rows:
             k = str(r["id"])
             title = r["title"] if len(r["title"]) <= 40 else r["title"][:39] + "…"
+            if core.medium == "manga":
+                t.add_row(Text(("● " if k in self.selected else "") + title, style=PINK if k in self.selected else ""),
+                          str(r["year"] or ""), (r["format"] or "").replace("_", "-").lower(),
+                          f"{r['episodes_watched'] or 0}/{r['episodes'] or '?'}", READING.get(r["status"], ""),
+                          Text("★", style=PEACH) if r["favorite"] else "", rating_compact(r["rating"]), tags.get(r["id"], ""), key=k)
+                continue
             t.add_row(Text(("● " if k in self.selected else "") + title, style=PINK if k in self.selected else ""),
                       str(r["year"] or ""), r["format"] or "", str(r["episodes"] or ""), r["status"] or "",
                       Text("★", style=PEACH) if r["favorite"] else "", rating_compact(r["rating"]),
@@ -1113,10 +1141,16 @@ class LibraryPane(ListPane):
                 t.move_cursor(row=t.get_row_index(cur))
             except Exception:
                 pass
-        self.app.sub_title = f"{len(rows)} library entries"
+        self.app.sub_title = f"{len(rows)} manga" if core.medium == "manga" else f"{len(rows)} library entries"
         update_empty_state(self)
 
     action_reload = reload
+
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        # no files behind a reading list: nothing to play, download or copy a path of
+        if self.core.medium == "manga" and (action in ("play", "episodes", "get") or (action == "copy" and parameters == ("path",))):
+            return False
+        return True
 
     _search_timer = None
 
@@ -1130,7 +1164,7 @@ class LibraryPane(ListPane):
     @on(Select.Changed)
     def _sel(self) -> None:
         try:   # remember the view for next time
-            self.app.core.db.kv_set("tui.library_view", {"status": self.query_one("#lib-status", Select).value,
+            self.core.db.kv_set("tui.library_view", {"status": self.query_one("#lib-status", Select).value,
                                                           "sort": self.query_one("#lib-sort", Select).value})
         except Exception:  # noqa: BLE001
             pass
@@ -1141,7 +1175,7 @@ class LibraryPane(ListPane):
         ids = self._ids()
         if not ids:
             return
-        db = self.app.core.db
+        db = self.core.db
         if what == "title":
             vals = [db.scalar("SELECT title FROM anime WHERE id=?", (i,)) for i in ids]
         else:
@@ -1163,10 +1197,13 @@ class LibraryPane(ListPane):
     def show_detail(self, e: DataTable.RowHighlighted) -> None:
         if e.row_key is None or e.row_key.value is None:
             return
-        d = self.app.core.library.details(int(e.row_key.value))
+        d = self.core.library.details(int(e.row_key.value))
         if not d:
             return
         show_cover(self, "lib-cover", d["id"])
+        if self.core.medium == "manga":
+            self.query_one("#lib-detail", Static).update(self._manga_card(d))
+            return
         u = d["user"]
         md = [f"[b {PINK}]{_e(d['title'])}[/]", _e(f"{d.get('title_english') or ''}  {d.get('title_japanese') or ''}"),
               f"{d['format']} · {d['year'] or '?'} · {d['episodes'] or '?'} eps · score "
@@ -1187,12 +1224,34 @@ class LibraryPane(ListPane):
             md.append("[b]related[/b]: " + ", ".join(f"{_e(x['title'])} ({x['year'] or '?'})" + (" ✓" if x['owned'] else "")
                                                      for x in d["related"][:12]))
         from ..library.collection import completeness
-        c = completeness(self.app.core.db, d["id"])
+        c = completeness(self.core.db, d["id"])
         if c and c.get("expected"):
             miss = c["missing"] or c["possibly_missing"]
             md.append(f"[b]episodes[/b]: {c['present']}/{c['expected']}" +
                       (f" — {'missing' if c['confident'] else 'possibly missing'}: {', '.join(str(int(m)) for m in miss[:15])}" if miss else " ✓"))
         self.query_one("#lib-detail", Static).update("\n".join(md))
+
+    def _manga_card(self, d: dict) -> str:
+        u, read, total = d["user"], d["user"].get("episodes_watched") or 0, d.get("episodes")
+        by = list(dict.fromkeys(s["name"] for s in d["staff"]))
+        x = self.core.db.one("SELECT anime_end, has_anime FROM manga_extra WHERE series_id=?", (d["id"],))
+        lines = [f"[b {PINK}]{_e(d['title'])}[/]", *(f"[{LAV}]{_e(n)}[/]" for n in _other_names(d)[:2]),
+                 " · ".join(p for p in ((d["format"] or "").replace("_", "-").capitalize(), str(d["year"] or ""),
+                                        f"{total} chapters" if total else "",
+                                        {"ONGOING": "still running", "FINISHED": "finished"}.get(d["status"] or "", ""),
+                                        f"★ {d['score']:.1f}" if d["score"] else "") if p),
+                 f"[dim]by {_e(', '.join(by[:4]))}[/dim]" if by else "", "",
+                 f"{READING.get(u.get('status'), 'not on your list')}" + (f": {read} chapters read" if read else "") +
+                 (f", [{PEACH}]{total - read} to go[/]" if read and total and total > read else ""),
+                 Text.assemble("your rating: ", rating_meter(u.get("rating")) if u.get("rating") is not None
+                               else Text("not rated — press r then 1-9/0", style="dim")).markup]
+        if x and x["has_anime"]:
+            lines += ["", f"[{SKY}]Has an anime[/]" + (f": covers up to {_e(x['anime_end'])}" if x["anime_end"] else "")]
+        if d.get("synopsis"):
+            lines += ["", _e(d["synopsis"][:1400])]
+        if d["related"]:
+            lines += ["", "[b]related[/b]: " + ", ".join(f"{_e(r['title'])} ({r['year'] or '?'})" for r in d["related"][:10])]
+        return "\n".join(lines + ["", f"[dim]{_e(' · '.join(d['provider_tags'][:16]))}[/dim]", "[dim]o opens its web page[/dim]"])
 
     def _ids(self) -> list[int]:
         return [int(k) for k in self.targets()]
@@ -1228,8 +1287,8 @@ class LibraryPane(ListPane):
 
     def action_rate(self, v: int) -> None:
         ids = self._ids()
-        self.app.core.library.set_rating(ids, None if v < 0 else float(v))
-        names = [self.app.core.db.scalar("SELECT title FROM anime WHERE id=?", (i,)) for i in ids[:3]]
+        self.core.library.set_rating(ids, None if v < 0 else float(v))
+        names = [self.core.db.scalar("SELECT title FROM anime WHERE id=?", (i,)) for i in ids[:3]]
         label = ", ".join(n for n in names if n) + (f" +{len(ids) - 3} more" if len(ids) > 3 else "")
         msg = Text.assemble(rating_meter(v) if v >= 0 else Text("rating cleared", style="dim"), "  ", label)
         self.app.notify(msg.markup, title="Rated" if v >= 0 else "Cleared", timeout=3)
@@ -1238,8 +1297,8 @@ class LibraryPane(ListPane):
 
     def action_fav(self) -> None:
         ids = self._ids()
-        cur = self.app.core.db.scalar("SELECT favorite FROM user_anime WHERE anime_id=?", (ids[0],)) if ids else 0
-        self.app.core.library.set_favorite(ids, not cur)
+        cur = self.core.db.scalar("SELECT favorite FROM user_anime WHERE anime_id=?", (ids[0],)) if ids else 0
+        self.core.library.set_favorite(ids, not cur)
         if not cur:
             self.app.megawan("favorite", count=len(ids))
         self.after_bulk()
@@ -1247,19 +1306,19 @@ class LibraryPane(ListPane):
 
     def action_status(self, st: str) -> None:
         ids = self._ids()
-        self.app.core.library.set_status(ids, st)
-        self.app.notify(f"{len(ids)} → {st}")
+        self.core.library.set_status(ids, st)
+        self.app.notify(f"{len(ids)} → {READING.get(st, st) if self.core.medium == 'manga' else st}")
         self.after_bulk()
         self.reload()
 
     def action_exclude(self) -> None:
         ids = self._ids()
-        self.app.core.library.set_exclude_training(ids, True)
+        self.core.library.set_exclude_training(ids, True)
         self.app.notify(f"{len(ids)} excluded from recommendation training")
 
     def action_tag(self, polarity: int) -> None:
         ids = self._ids()
-        lib = self.app.core.library
+        lib = self.core.library
         lib.ensure_starter_tags()
         names = [t["name"] for t in lib.tags("personal")]
 
@@ -1279,7 +1338,13 @@ class LibraryPane(ListPane):
         k = self.cursor_key()
         if not k:
             return
-        r = self.app.core.db.one("SELECT path, is_dir FROM release_effective WHERE eff_anime_id=? AND status='present' "
+        if self.core.medium == "manga":
+            url = self.core.library.best_url(int(k))
+            if url:
+                _open_url(url)
+                self.app.notify(f"opened {url}")
+            return
+        r = self.core.db.one("SELECT path, is_dir FROM release_effective WHERE eff_anime_id=? AND status='present' "
                                  "LIMIT 1", (int(k),))
         if r:
             from ..library.media import open_folder
@@ -1289,26 +1354,29 @@ class LibraryPane(ListPane):
         k = self.cursor_key()
         if not k:
             return
-        title = self.app.core.db.scalar("SELECT title FROM anime WHERE id=?", (int(k),)) or ""
-        self.app.push_screen(GetScreen(self.app.core, int(k), title))
+        title = self.core.db.scalar("SELECT title FROM anime WHERE id=?", (int(k),)) or ""
+        self.app.push_screen(GetScreen(self.core, int(k), title))
 
     def action_episodes(self) -> None:
         k = self.cursor_key()
         if not k:
             return
-        title = self.app.core.db.scalar("SELECT title FROM anime WHERE id=?", (int(k),)) or ""
-        self.app.push_screen(EpisodePicker(self.app.core, int(k), title), lambda _: self.reload())
+        title = self.core.db.scalar("SELECT title FROM anime WHERE id=?", (int(k),)) or ""
+        self.app.push_screen(EpisodePicker(self.core, int(k), title), lambda _: self.reload())
 
     @on(DataTable.RowSelected)
     def _row_selected(self, e: DataTable.RowSelected) -> None:
-        self.action_episodes()
+        if self.core.medium == "manga":
+            self.action_open()
+        else:
+            self.action_episodes()
 
     def action_play(self) -> None:
         k = self.cursor_key()
         if not k:
             return
         from ..library.media import PlayerSession, mark_watched_by_path, next_unwatched
-        core = self.app.core
+        core = self.core
         f = next_unwatched(core.db, int(k))
         if not f:
             self.app.notify("no playable unwatched episode", severity="warning")
@@ -1765,209 +1833,406 @@ class OrganizePane(ListPane):
 
 # Discover menu: shortcut presets first, then the engine's modes with a plain-words description
 DISCOVER_MODES = {
-    "shelves": "shelves: rows of picks by theme",
-    "tonight": "tonight: something short you already have",
-    "short_binge": "short binge: 13 episodes or fewer",
-    "movie_night": "movie night: films only",
-    "surprise": "surprise me: a random pick that fits",
-    "classics": "80s & 90s: retro picks",
-    "seen_sweep": "seen-it sweep: mark famous ones",
-    "time_machine": "time machine: best of a year",
-    "taste_gaps": "taste gaps: under-explored",
-    "rediscover": "rediscover: owned but never watched",
-    "complete": "complete: sequels/OVAs of shows you have",
-    "general": "general: best fit for your taste",
-    "hidden_gems": "hidden gems: well liked, little known",
-    "deep_cuts": "deep cuts: obscure neighbours of favourites",
-    "obscure_ova": "obscure OVAs",
-    "retro": "retro: older titles",
-    "staff": "staff: same directors/studios",
-    "mood": "mood: type tags below (cozy, surreal…)",
-    "more_like": "more like: the Library selection or ids below",
-    "combined": "combined: blend of several seeds",
-    "contrasting": "contrasting: between your taste clusters",
-    "experimental": "experimental: outside your usual",
-    "roulette": "roulette: anything relevant, shuffled",
+    "shelves": "For you: rows by theme",
+    "general": "Best matches, one list",
+    "tonight": "Tonight: short, already on disk",
+    "short_binge": "Short binge: 13 episodes or fewer",
+    "movie_night": "Movie night: films only",
+    "surprise": "Surprise me",
+    "hidden_gems": "Hidden gems: liked, little known",
+    "classics": "80s & 90s",
+    "seen_sweep": "Seen-it sweep: mark famous ones",
+    "time_machine": "Time machine: best of a year",
+    "taste_gaps": "Taste gaps: what you've skipped",
+    "more_like": "More like the Library selection",
+    "combined": "Blend of several titles",
+    "rediscover": "On disk, never watched",
+    "complete": "Sequels & OVAs of shows you have",
+    "deep_cuts": "Deep cuts: obscure neighbours",
+    "obscure_ova": "Obscure OVAs",
+    "retro": "Retro: before 2005",
+    "staff": "Same directors and studios",
+    "mood": "By theme (type it on the right)",
+    "contrasting": "Between two of your tastes",
+    "experimental": "Outside your usual",
+}
+MANGA_MODES = {
+    "shelves": "For you: rows by theme",
+    "general": "Best matches, one list",
+    "short_binge": "Short and finished",
+    "one_shots": "One-shots",
+    "surprise": "Surprise me",
+    "hidden_gems": "Hidden gems: liked, little known",
+    "classics": "80s & 90s",
+    "seen_sweep": "Read-it sweep: mark famous ones",
+    "time_machine": "Time machine: best of a year",
+    "taste_gaps": "Taste gaps: what you've skipped",
+    "more_like": "More like the reading-list selection",
+    "combined": "Blend of several titles",
+    "complete": "Sequels & spin-offs of what you read",
+    "staff": "By authors you like",
+    "mood": "By theme (type it on the right)",
+    "contrasting": "Between two of your tastes",
+    "experimental": "Outside your usual",
 }
 DISCOVER_PRESETS = {
     "tonight": {"mode": "rediscover", "max_episodes": 13, "require_evidence": False},
     "short_binge": {"mode": "general", "max_episodes": 13},
     "movie_night": {"mode": "general", "formats": ["MOVIE"]},
+    "one_shots": {"mode": "general", "formats": ["ONE_SHOT"]},
     "surprise": {"mode": "roulette"},
-    "classics": {"mode": "retro", "decades": [1980, 1990]},
+    "classics": {"mode": "general", "decades": [1980, 1990]},
 }
+FAME_LEVELS = {"any": "known or not", "mainstream": "famous", "less_mainstream": "well known", "hidden_gems": "lesser known",
+               "obscure": "obscure", "deep_cuts": "very obscure", "extremely_obscure": "next to unknown"}
+# decision -> (mark in the first column, words, colour)
+DECISION_MARKS = {"accepted": ("✓", "want to watch", MINT), "watchlist": ("✓", "want to watch", MINT),
+                  "rejected": ("✗", "not interested", "#9a90a8"), "skipped": ("↷", "skipped", "#9a90a8"),
+                  "watched": ("👁", "seen", LAV), "hide_franchise": ("⊘", "franchise hidden", "#9a90a8"),
+                  "more_like": ("＋", "more like this", PEACH), "less_like": ("－", "less like this", "#9a90a8"),
+                  "non_anime": ("⊘", "not anime", "#9a90a8")}
+
+
+def fit_label(match: int | None, bar: bool = False) -> Text:
+    """How well a pick fits: a number for the list, with a bar for the card."""
+    if not match:
+        return Text("")
+    color = MINT if match >= 75 else SKY if match >= 60 else MUTED
+    full = max(1, round(match / 10))
+    return Text.assemble((f"{match}%", color), *([("  " + "█" * full, color), ("░" * (10 - full), "dim")] if bar else []))
+
+
+class RequestSuggester(Suggester):
+    """Finishes the theme being typed in the Discover box (→ accepts)."""
+
+    def __init__(self, pane: "DiscoverPane"):
+        super().__init__(use_cache=False, case_sensitive=True)
+        self.pane = pane
+
+    async def get_suggestion(self, value: str) -> str | None:
+        from ..recommend.query import complete
+        return complete(value, self.pane.vocabulary)
 
 
 class DiscoverPane(ListPane):
-    BINDINGS = ListPane.BINDINGS + [
-        Binding("R", "run", "Run"), Binding("F", "run(1)", "Fresh run"), Binding("y", "decide('accepted')", "Want"), Binding("n", "decide('rejected')", "Not interested"),
-        Binding("w", "decide('watchlist')", "Watchlist"), Binding("s", "decide('skipped')", "Skip"),
-        Binding("h", "decide('hide_franchise')", "Hide fr."), Binding("m", "decide('more_like')", "More"),
-        Binding("l", "decide('less_like')", "Less"), Binding("x", "decide('non_anime')", show=False),
-        Binding("v", "decide('watched')", "Seen"), Binding("o", "open", "Open"), Binding("u", "undo", "Undo"),
-        Binding("D", "get", "Download"), Binding("r", "start_rating", "Rate"),
+    BINDINGS = [b for b in ListPane.BINDINGS if b.key != "space"] + [
+        Binding("R", "run", "New picks"), Binding("F", "run(1)", show=False),
+        Binding("y", "decide('accepted')", "Want"), Binding("n", "decide('rejected')", "No"),
+        Binding("v", "decide('watched')", "Know it"), Binding("r", "start_rating", "Rate"),
+        Binding("m", "decide('more_like')", "More like it"), Binding("l", "decide('less_like')", show=False),
+        Binding("w", "decide('watchlist')", show=False), Binding("s", "decide('skipped')", show=False),
+        Binding("h", "decide('hide_franchise')", show=False), Binding("x", "decide('non_anime')", show=False),
+        Binding("D", "get", "Download"), Binding("slash", "filter", "Filter"),
+        Binding("u", "undo", show=False), Binding("o", "open", show=False), Binding("space", "toggle", show=False),
+        Binding("left_square_bracket", "history(-1)", show=False), Binding("right_square_bracket", "history(1)", show=False),
     ]
+    HINT = ("[dim]r then a digit: seen it and rated · u undo · s skip · l less like this · h hide the franchise · "
+            "o web page · space select several · \\[ earlier picks[/dim]")
     run_id: int | None = None
+    vocabulary: list[str] = []
     _rating_pending = False
+    _row = 0
+
+    @property
+    def modes(self) -> dict[str, str]:
+        return MANGA_MODES if self.core.medium == "manga" else DISCOVER_MODES
 
     def compose(self) -> ComposeResult:
-        modes = [(label, key) for key, label in DISCOVER_MODES.items()]
-        last_mode = self.app.core.db.kv_get("tui.discover_mode")
+        last_mode = self.core.db.kv_get("tui.discover_mode")
         with Horizontal(classes="bar"):
-            yield Select(modes, value=last_mode if last_mode in DISCOVER_MODES else "shelves", id="rc-mode",
-                         allow_blank=False)
-            yield Select([(str(n), n) for n in (25, 50, 100, 250, 500, 1000)], value=50, id="rc-count", allow_blank=False)
-            yield Select([(o, o) for o in ("any", "mainstream", "less_mainstream", "hidden_gems", "obscure",
-                                           "deep_cuts", "extremely_obscure")], value="any", id="rc-obs", allow_blank=False)
-            yield Input(placeholder="mood tags / decades / seed ids / a year for time machine "
-                                    "(e.g. surreal, cozy | 1990 | 123 | 1994)", id="rc-extra")
-        yield Static("[dim]R = generate (again = reshuffle), then for each title:  y = want to watch "
-                     "(→ watchlist) · n = not interested · s = skip · v = seen it · r + digit = seen it and rate · "
-                     "h = hide franchise · m / l = more / less like this · D = download · u = undo[/dim]",
-                     classes="bar")
+            yield Select([(label, key) for key, label in self.modes.items()],
+                         value=last_mode if last_mode in self.modes else "shelves", id="rc-mode", allow_blank=False)
+            yield Select([(f"{n} picks", n) for n in (25, 50, 100, 250, 500)], value=50, id="rc-count", allow_blank=False)
+            yield Select([(label, key) for key, label in FAME_LEVELS.items()], value="any", id="rc-obs", allow_blank=False)
+            yield Input(placeholder="/ filter in plain words: " + (
+                "horror, 90s, no romance, under 50 chapters · like Berserk · one-shot 8+" if self.core.medium == "manga" else
+                "cozy, 90s, no mecha, under 13 eps · like Nichijou · movie 8+"), id="rc-extra", suggester=RequestSuggester(self))
+        yield Static(self.hint, id="rc-hint")
         yield Static("", id="rc-rate-banner")
         yield EmptyState("U・ᴥ・U  Ready to dig up a recommendation? Press R.")
         with Horizontal():
             yield PaneTable(cursor_type="row", zebra_stripes=True)
-            yield VerticalScroll(cover_widget("rc-cover"), Static("", id="rc-detail"), id="detail")
+            with VerticalScroll(id="detail"):
+                with Horizontal(id="rc-top"):
+                    yield cover_widget("rc-cover")
+                    yield Static("", id="rc-facts")
+                yield Static("", id="rc-detail")
+
+    @property
+    def hint(self) -> str:
+        if self.core.medium == "manga":
+            return self.HINT.replace("seen it", "read it")
+        return self.HINT
 
     def on_mount(self) -> None:
-        self.table.add_columns("#", "shelf", "title", "year", "fmt", "match", "status")
+        t = self.table
+        t.add_column("", key="mark", width=2)
+        t.add_column("title", key="title")
+        for name in ("year", "type", "ch" if self.core.medium == "manga" else "eps", "fit"):
+            t.add_column(name, key=name)
         self.query_one("#rc-rate-banner").display = False
-        last = self.app.core.db.scalar("SELECT max(id) FROM rec_runs")
+        last = self.core.db.scalar("SELECT max(id) FROM rec_runs")
         if last:
             self.run_id = last
             self.reload()
+        self._load_vocabulary()
+
+    _title_width = 46
+
+    def on_resize(self, event) -> None:
+        w = event.size.width
+        self.set_class(w < 130, "tight")        # drop the two small pickers, their words work in the box
+        self.set_class(w < 110, "stacked")      # facts under the cover instead of beside it
+        # year, type, episodes and fit always stay in view: the title takes what is left
+        title = max(18, min(60, int(w * 0.54) - 2 - 34))
+        if title != self._title_width:
+            self._title_width = title
+            if self.run_id:
+                self.reload()
+
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        return not (action == "get" and self.core.medium == "manga")
+
+    @work(thread=True, group="vocabulary")
+    def _load_vocabulary(self) -> None:
+        core = Core(paths=self.app.core.paths, recover=False, medium=self.core.medium)
+        try:
+            from ..recommend.features import load_features
+            from ..recommend.query import vocabulary
+            if core.catalog_ready():
+                self.vocabulary = vocabulary(load_features(core.db))
+        except Exception:  # noqa: BLE001 - only suggestions are lost
+            _log.debug("no suggestions", exc_info=True)
+        finally:
+            core.db.close()
+
+    def on_show(self) -> None:
+        if self.run_id is None and self.core.catalog_ready() and self.core.db.scalar("SELECT count(*) FROM user_anime"):
+            self.action_run()           # first visit: show something instead of an empty table
 
     @on(Input.Submitted, "#rc-extra")
     def _go(self) -> None:
         self.action_run()
+        self.table.focus()
+
+    def action_filter(self) -> None:
+        self.query_one("#rc-extra", Input).focus()
 
     def action_run(self, avoid_runs: int = 0) -> None:
-        """R: run · F: fresh run -- same settings, but nothing shown in the previous run."""
-        from ..recommend.engine import RecParams
-        extra = self.query_one("#rc-extra", Input).value
-        moods, decades, seeds, year = [], [], [], None
+        """R: new picks · F: the same, but nothing shown in the previous run."""
         mode = self.query_one("#rc-mode", Select).value
-        for part in [x.strip() for x in extra.replace("|", ",").split(",") if x.strip()]:
-            if mode == "time_machine" and part.isdigit() and len(part) == 4:
-                year = int(part)
-            elif part.isdigit() and len(part) == 4 and part.endswith("0"):
-                decades.append(int(part))
-            elif part.isdigit():
-                seeds.append(int(part))
-            else:
-                moods.append(part)
         try:
-            self.app.core.db.kv_set("tui.discover_mode", mode)
+            self.core.db.kv_set("tui.discover_mode", mode)
         except Exception:  # noqa: BLE001
             pass
-        preset = dict(DISCOVER_PRESETS.get(mode, {}))
-        mode = preset.pop("mode", mode)
-        if mode in ("more_like", "combined") and not seeds:
-            lib = self.app.screen.query(LibraryPane)
+        seeds: list[int] = []
+        if mode in ("more_like", "combined"):
+            lib = self.screen.query(LibraryPane)
             seeds = [int(k) for k in (lib.first().targets() if lib else [])]
-        kw = dict(mode=mode, count=self.query_one("#rc-count", Select).value,
-                  obscurity=self.query_one("#rc-obs", Select).value, mood_tags=moods, decades=decades,
-                  seed_anime=seeds, avoid_runs=avoid_runs, year_min=year, year_max=year)
-        for k, v in preset.items():   # a preset's own filters win unless you typed something for them
-            if not kw.get(k):
-                kw[k] = v
-        p = RecParams(**kw)
-        self.app.notify("computing fresh recommendations (nothing from the last run)…" if avoid_runs
-                        else "computing recommendations…")
-        self._compute(p)
+        self.query_one("#rc-hint", Static).update("[dim]looking…[/dim]")
+        self._compute(mode, self.query_one("#rc-extra", Input).value, self.query_one("#rc-count", Select).value,
+                      self.query_one("#rc-obs", Select).value, seeds, avoid_runs)
 
-    @work(thread=True, exclusive=True)
-    def _compute(self, p) -> None:
-        core = Core(paths=self.app.core.paths, recover=False)   # own connection (the UI keeps writing on its own)
+    @work(thread=True, exclusive=True, group="recommend")
+    def _compute(self, choice: str, text: str, count: int, fame: str, seeds: list[int], avoid_runs: int) -> None:
+        from ..recommend.engine import RecParams
+        from ..recommend.features import load_features
+        from ..recommend.query import parse
+        core = Core(paths=self.app.core.paths, recover=False, medium=self.core.medium)   # the UI keeps its own connection
+        said = ""
         try:
-            res = core.recommender().run(p)
+            def title(name: str) -> tuple[int, str] | None:
+                hit = core.library.search_catalog(name, 1)
+                return (hit[0]["id"], hit[0]["title"]) if hit and hit[0]["score"] >= 0.8 else None
+            req = parse(text, load_features(core.db).tag_norm_col, title, core.medium,
+                        mood_words=core.settings.limits.mood_words)
+            preset = dict(DISCOVER_PRESETS.get(choice, {}))
+            if choice == "short_binge" and core.medium == "manga":
+                preset["max_episodes"] = 40
+            mode = preset.pop("mode", choice)
+            if req.seeds:                                  # "like X": that is the question, whatever the mode
+                seeds, mode = req.seeds, "combined" if mode == "combined" and len(req.seeds) > 1 else "more_like"
+            if mode in ("more_like", "combined") and not seeds:
+                self.app.call_from_thread(self._say, "Pick titles first: select some in the Library (space), or type "
+                                          "“like” and a title here.")
+                return
+            kw = {**preset, **req.params, "mode": mode, "count": count, "seed_anime": seeds, "avoid_runs": avoid_runs}
+            if fame != "any":
+                kw.setdefault("obscurity", fame)
+            res = core.recommender().run(RecParams(**kw))
+            read = " · ".join(req.understood)
+            wrong = "  ".join(req.problems)
+            said = (f"[{MINT}]{_e(read)}[/]  " if read else "") + (f"[{PEACH}]{_e(wrong)}[/]" if wrong else "")
         except Exception as e:  # noqa: BLE001 - a failed run must not take the app down
             _log.exception("recommendation run failed")
+            self.app.call_from_thread(self._say, "")
             self.app.call_from_thread(self.app.notify, f"recommendations failed: {e}", severity="error", timeout=10)
             self.app.call_from_thread(self.app.megawan, "error")
             return
         finally:
             core.db.close()
         self.run_id = res.run_id
-        self.app.call_from_thread(self.reload)
-        self.app.call_from_thread(self.app.megawan, "recommend", count=len(res.items))
+        self.app.call_from_thread(self._arrived, res, said)
+
+    def _say(self, text: str) -> None:
+        self.query_one("#rc-hint", Static).update(text or self.hint)
+
+    def _arrived(self, res, said: str) -> None:
+        self._say(said)
+        self._row = 0
+        self.table.clear()
+        self.reload()
+        self.app.megawan("recommend" if res.items else "no_results", count=len(res.items))
         if res.note:
-            self.app.call_from_thread(self.app.notify, res.note, timeout=12)
+            self.app.notify(res.note, timeout=12)
+        elif self.core.medium == "anime" and not self._hinted and not self.core.db.kv_get("catalog.details"):
+            self._hinted = True
+            self.app.notify("Press C to add synopses, real popularity and fan recommendations to the catalog (60 MB, the "
+                            "same files for everybody). Picks get much better with them.", title="Better picks", timeout=15)
+
+    _hinted = False
+
+    def action_history(self, step: int) -> None:
+        """[ and ] walk through earlier lists: a new run never makes the old one unreachable."""
+        db = self.core.db
+        if self.run_id is None:
+            return
+        go = db.scalar(f"SELECT {'max' if step < 0 else 'min'}(id) FROM rec_runs WHERE id {'<' if step < 0 else '>'} ?",
+                       (self.run_id,))
+        if go is None:
+            self.app.notify("no earlier picks" if step < 0 else "these are the latest picks", timeout=2)
+            return
+        self.run_id = go
+        self._row = 0
+        self.table.clear()
+        self.reload()
+        r = db.one("SELECT mode, created_at FROM rec_runs WHERE id=?", (go,))
+        self._say(f"[dim]picks from {time.strftime('%a %d %b, %H:%M', time.localtime(r['created_at']))} · "
+                  f"{_e(self.modes.get(r['mode'], r['mode']))} · \\[ earlier · ] later[/dim]")
 
     def reload(self) -> None:
         from ..recommend.engine import run_items
         if not self.run_id:
             return
-        items = run_items(self.app.core.db, self.run_id)
+        items = run_items(self.core.db, self.run_id)
         self.items = {str(i["anime_id"]): i for i in items}
         t = self.table
         cur = self.cursor_key()
         t.clear()
-        labels = {"pending": ("", ""), "accepted": ("✓ watchlist", MINT), "watchlist": ("🔖 watchlist", MINT),
-                  "rejected": ("✗ not interested", "#888888"), "skipped": ("↷ skipped", "#999999"),
-                  "watched": ("👁 seen", LAV), "hide_franchise": ("🚫 franchise hidden", "#888888"),
-                  "more_like": ("➕ more like this", PEACH), "less_like": ("➖ less like this", "#888888"),
-                  "non_anime": ("not anime", "#888888")}
-        prev_shelf = None
+        shelf = None
         for i in items:
-            label, color = labels.get(i["status"], (i["status"], ""))
+            name = i["explanation"].get("shelf") or ""
+            if name and name != shelf:
+                shelf = name
+                t.add_row("", Text(_short(name, self._title_width), style=f"bold {PEACH}"), "", "", "", "", key=f"shelf:{i['rank']}")
+            k = str(i["anime_id"])
             decided = i["status"] != "pending"
-            shelf = i["explanation"].get("shelf") or ""
-            head = Text(shelf[:42], style=f"bold {PEACH}") if shelf != prev_shelf else Text("")
-            prev_shelf = shelf
-            t.add_row(str(i["rank"]), head, Text(i["title"][:55], style="dim" if decided else ""),
-                      str(i["year"] or ""), i["format"] or "", f"{i['score']:.2f}", Text(label, style=color),
-                      key=str(i["anime_id"]))
+            t.add_row(self._mark_cell(k), Text(("  " if shelf else "") + _short(i["title"], self._title_width - 2), style="dim" if decided else ""),
+                      str(i["year"] or ""), (i["format"] or "").replace("_", "-").lower(), str(i["episodes"] or ""),
+                      fit_label(i["explanation"].get("match")), key=k)
         if cur and cur in self.items:
             t.move_cursor(row=t.get_row_index(cur))
+        elif items:
+            t.move_cursor(row=1 if shelf else 0)
         pend = sum(1 for i in items if i["status"] == "pending")
-        self.app.sub_title = (f"run #{self.run_id}: {len(items)} recommendations · {len(items) - pend} decided · "
-                              f"{pend} to go")
+        self.app.sub_title = f"{len(items)} picks · {len(items) - pend} decided · {pend} to go"
         update_empty_state(self)
+
+    # --- shelf names are rows of their own that the cursor steps over
+    def cursor_key(self) -> str | None:
+        k = super().cursor_key()
+        return None if k and k.startswith("shelf:") else k
+
+    def action_select_all(self) -> None:
+        for k in self.items if hasattr(self, "items") else ():
+            self.selected.add(k)
+            self._mark(k)
+
+    def _mark_cell(self, key: str) -> Text:
+        if key in self.selected:
+            return Text("●", style=PINK)
+        mark, _words, color = DECISION_MARKS.get(self.items[key]["status"], ("", "", ""))
+        return Text(mark, style=color)
+
+    def _mark(self, key: str) -> None:
+        if key in self.items:
+            self.table.update_cell(key, "mark", self._mark_cell(key))
 
     @on(DataTable.RowHighlighted)
     def detail(self, e: DataTable.RowHighlighted) -> None:
-        i = self.items.get(e.row_key.value) if e.row_key and hasattr(self, "items") else None
-        if not i:
+        key = e.row_key.value if e.row_key else None
+        if not key or not hasattr(self, "items"):
             return
-        ex = i["explanation"]
-        show_cover(self, "rc-cover", i["anime_id"])
-        shelf = f"[{PEACH}]{_e(ex['shelf'])}[/]\n" if ex.get("shelf") else ""
-        sig = "  ".join(f"{k}={v:.2f}" for k, v in ex.get("signals", {}).items() if v)
-        d = self.app.core.library.details(i["anime_id"])
-        self.query_one("#rc-detail", Static).update(
-            f"{shelf}[b {PINK}]{_e(i['title'])}[/] ({i['year'] or '?'}, {i['format']}, {i.get('episodes') or '?'} eps)\n"
-            f"match score {i['score']:.2f} · metadata confidence {ex.get('metadata_confidence')}"
-            f" · popularity: {_pop_label(ex.get('popularity_percentile'))}\n\n[b]Why[/b]\n" +
-            "\n".join(f"  • {_e(r)}" for r in ex.get("reasons", [])) +
-            ("\n\n[b yellow]Possible mismatches[/]\n" + "\n".join(f"  • {_e(m)}" for m in ex["mismatches"])
-             if ex.get("mismatches") else "") +
-            f"\n\n[b]Matching tags[/b]: {_e(', '.join(ex.get('matching_tags', [])))}"
-            f"\n[b]Related in library[/b]: {_e(', '.join(ex.get('related_library', []))) or '-'}"
-            f"\n[b]Signals[/b]: {sig}\n[b]Sources[/b]: {', '.join(ex.get('sources', []))}"
-            f"\n[b]Pages[/b] (o opens the first): "
-            f"{', '.join(n for n, _ in self.app.core.library.external_links(i['anime_id'])) or 'title search'}\n\n"
-            f"{_e((d.get('synopsis') or '')[:700])}\n\n[dim]tags: {_e(', '.join(d.get('provider_tags', [])[:25]))}[/dim]")
+        if key.startswith("shelf:"):
+            step = -1 if e.cursor_row < self._row and e.cursor_row > 0 else 1
+            self.table.move_cursor(row=e.cursor_row + step)
+            return
+        self._row = e.cursor_row
+        i = self.items.get(key)
+        if i:
+            show_cover(self, "rc-cover", i["anime_id"])
+            facts, body = self._card(i)
+            self.query_one("#rc-facts", Static).update(facts)
+            self.query_one("#rc-detail", Static).update(body)
+
+    def _card(self, i: dict) -> tuple[str, str]:
+        ex, d = i["explanation"], self.core.library.details(i["anime_id"])
+        manga = self.core.medium == "manga"
+        n = d.get("episodes")
+        length = f"{n} {'chapters' if manga else 'episodes'}" if n and n > 1 else ""
+        if n and d.get("duration_s") and not manga:
+            mins = round(d["duration_s"] / 60)
+            total = n * mins
+            length = (f"{n} × {mins} min" if n > 1 else f"{mins} min") + (f" ({total / 60:.0f} h)" if total >= 90 else "")
+        state = {"ONGOING": "still running", "UPCOMING": "not out yet"}.get(d.get("status") or "", "")
+        people = d.get("popularity")
+        known = "" if not people else f"{people:,} people {'rated it' if manga else 'list it'}"
+        makers = list(dict.fromkeys(s["name"] for s in d["staff"] if s["role"] in ("original_creator", "character_design"))) \
+            if manga else [s.title() if s == s.lower() else s for s in d["studios"]]
+        names = _other_names(d)
+        mark = DECISION_MARKS.get(i["status"])
+        facts = [f"[b {PINK}]{_e(i['title'])}[/]", *(f"[{LAV}]{_e(x)}[/]" for x in names[:2]), "",
+                 " · ".join(x for x in ((i["format"] or "").replace("_", "-").capitalize() if manga else i["format"],
+                                        str(i["year"] or ""), length, state) if x),
+                 " · ".join(x for x in (f"★ {d['score']:.1f}" if d.get("score") else "", known) if x),
+                 f"[dim]{'by' if manga else 'made by'} {_e(', '.join(makers[:3]))}[/dim]" if makers else ""]
+        if ex.get("match"):
+            facts.append(Text.assemble("fit ", fit_label(ex["match"], bar=True)).markup)
+        if mark:
+            facts.append(f"[{mark[2]}]{mark[0]} {mark[1]}[/]")
+        body = [f"[{PEACH}]{_e(ex['shelf'])}[/]"] if ex.get("shelf") else []
+        body += [f"[{MINT}]•[/] {_e(r)}" for r in ex.get("reasons", []) if not r.startswith("Well received")][:5]
+        body += [f"[{PEACH}]▲ {_e(m)}[/]" for m in ex.get("mismatches", []) if m.startswith("Has tags")]
+        body += ["", _e(d["synopsis"][:1400]) if d.get("synopsis") else "[dim]No synopsis for this one.[/dim]"]
+        if manga:
+            x = self.core.db.one("SELECT anime_end, has_anime FROM manga_extra WHERE series_id=?", (i["anime_id"],))
+            if x and x["has_anime"]:
+                body += ["", f"[{SKY}]Has an anime[/]" + (f": covers up to {_e(x['anime_end'])}" if x["anime_end"] else "")]
+        tags = d.get("provider_tags", [])[:16]
+        if tags:
+            body += ["", f"[dim]{_e(' · '.join(tags))}[/dim]"]
+        pages = ", ".join(name for name, _ in self.core.library.external_links(i["anime_id"])[:5])
+        body.append(f"[dim]o opens {_e(pages) or 'a title search'}[/dim]")
+        return "\n".join(f for f in facts if f is not None), "\n".join(body)
 
     def action_decide(self, status: str) -> None:
         from ..recommend.engine import decide
-        core = self.app.core
+        core = self.core
         keys = self.targets()
         for k in keys:
             if status == "less_like":
                 core.library.feedback(int(k), "less_like")
                 decide(core.db, self.run_id, int(k), "rejected")
-            elif status == "more_like":
-                decide(core.db, self.run_id, int(k), "more_like")
             else:
                 decide(core.db, self.run_id, int(k), status)
         self.after_bulk()
         self.reload()
         if keys:
             title = self.items.get(keys[0], {}).get("title", "") if len(keys) == 1 else f"{len(keys)} titles"
-            self.app.notify(f"{title}: {DECISION_TEXT.get(status, status)}", timeout=3)
+            words = DECISION_TEXT.get(status, status)
+            if core.medium == "manga":
+                words = words.replace("watchlist", "reading list").replace("already watched (completed)", "already read").replace("in the Library", "in the reading list")
+            self.app.notify(f"{title}: {words}", timeout=3)
         if len(keys) == 1:
             self.table.action_cursor_down()
 
@@ -1978,8 +2243,9 @@ class DiscoverPane(ListPane):
             return
         self._rating_pending = True
         banner = self.query_one("#rc-rate-banner", Static)
-        banner.update(Text.assemble((" ★ SEEN IT, RATING ", "bold reverse #f4a7c3"),
-                                    f"  {n} anime — press 1-9 (0 = 10) · esc cancels   ",
+        manga = self.core.medium == "manga"
+        banner.update(Text.assemble((f" ★ {'READ' if manga else 'SEEN'} IT, RATING ", "bold reverse #f4a7c3"),
+                                    f"  {n} {'manga' if manga else 'anime'} — press 1-9 (0 = 10) · esc cancels   ",
                                     *[rating_meter(i, number=False) + Text(f" {i}  ") for i in (3, 6, 8, 10)]))
         banner.display = True
 
@@ -1998,7 +2264,7 @@ class DiscoverPane(ListPane):
 
     def action_rate(self, v: int) -> None:
         from ..recommend.engine import decide
-        core = self.app.core
+        core = self.core
         keys = self.targets()
         for k in keys:
             decide(core.db, self.run_id, int(k), "watched")
@@ -2007,7 +2273,8 @@ class DiscoverPane(ListPane):
         self.reload()
         if keys:
             title = self.items.get(keys[0], {}).get("title", "") if len(keys) == 1 else f"{len(keys)} titles"
-            self.app.notify(Text.assemble(rating_meter(v), "  ", title).markup, title="Seen and rated", timeout=3)
+            self.app.notify(Text.assemble(rating_meter(v), "  ", title).markup,
+                            title="Read and rated" if core.medium == "manga" else "Seen and rated", timeout=3)
         if len(keys) == 1:
             self.table.action_cursor_down()
 
@@ -2021,13 +2288,13 @@ class DiscoverPane(ListPane):
         def sent():
             from ..recommend.engine import decide
             if self.items.get(k, {}).get("status") == "pending":
-                decide(self.app.core.db, self.run_id, aid, "accepted")
+                decide(self.core.db, self.run_id, aid, "accepted")
             self.reload()
         self.app.push_screen(GetScreen(self.app.core, aid, title, on_sent=sent))
 
     def action_undo(self) -> None:
         from ..recommend.engine import undo_decision
-        r = undo_decision(self.app.core.db, self.run_id) if self.run_id else None
+        r = undo_decision(self.core.db, self.run_id) if self.run_id else None
         self.app.notify("undone" if r else "nothing to undo")
         self.reload()
 
@@ -2035,11 +2302,179 @@ class DiscoverPane(ListPane):
         k = self.cursor_key()
         if not k:
             return
-        links = self.app.core.library.external_links(int(k))
-        url = self.app.core.library.best_url(int(k))
+        links = self.core.library.external_links(int(k))
+        url = self.core.library.best_url(int(k))
         if url:
             _open_url(url)
             self.app.notify(f"opened {links[0][0] if links else 'search'}: {url}")
+
+
+def _short(text: str, width: int) -> str:
+    return text if len(text) <= width else text[:width - 1] + "…"
+
+
+_ENGLISH = {"the", "of", "and", "a", "my", "is", "in", "to", "for", "with", "girl", "girls", "boy", "love", "world", "school", "club",
+            "from", "you", "i", "that", "on", "life", "little", "magical", "story", "days", "house", "dragon", "ghost", "king",
+            "princess", "this", "not", "are", "at", "want", "who", "she", "he", "her", "his", "what", "movie", "season"}
+
+
+def _other_names(d: dict) -> list[str]:
+    """The English title and the original one, when they differ from the one shown."""
+    from ..catalog.normalize import norm_title
+    shown = {norm_title(d.get("title") or "")}
+    out = []
+    english = d.get("title_english")
+    if not english:       # the offline catalog doesn't say which synonym is the English one: take the likeliest
+        def score(t: str) -> float:
+            words = [w for w in norm_title(t).split() if w]
+            return sum(w in _ENGLISH for w in words) / len(words) if words else 0
+        cands = [t["title"] for t in d["titles"] if t["title"].isascii() and len(t["title"]) < 90]
+        best = max(cands, key=score, default=None)
+        english = best if best and score(best) >= 0.2 else None
+    for t in (english, d.get("title_japanese")):
+        if t and norm_title(t) not in shown:
+            shown.add(norm_title(t))
+            out.append(t)
+    return out
+
+
+class MangaScreen(Screen):
+    """Manga mode: Discover and the reading list on the manga catalog. `M` goes back to anime."""
+
+    BINDINGS = [
+        Binding("M", "leave", "Back to anime"), Binding("I", "import_backup", "Import backup"),
+        Binding("1,f1", "show('manga-disc')", show=False), Binding("2,f2", "show('manga-lib')", show=False),
+        *[Binding(k, "stay", show=False) for k in "345678S"],       # the anime tabs behind this screen stay as they are
+        Binding("C", "catalog", "Update catalog", show=False),
+    ]
+    TITLE = "AnimeHound · manga"
+
+    def __init__(self, core: Core):
+        super().__init__(id="manga")
+        self.medium_core = core
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=True, icon="✦")
+        yield Static("", id="manga-setup")
+        with TabbedContent(initial="manga-disc"):
+            with TabPane("1 Discover", id="manga-disc"):
+                yield DiscoverPane()
+            with TabPane("2 Reading list", id="manga-lib"):
+                yield LibraryPane()
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.refresh_setup()
+
+    def refresh_setup(self) -> None:
+        """What is still missing, in the order it is needed."""
+        db = self.medium_core.db
+        box, tabs = self.query_one("#manga-setup", Static), self.query_one(TabbedContent)
+        ready = self.medium_core.catalog_ready()
+        tabs.display = ready
+        n = db.scalar("SELECT count(*) FROM user_anime") or 0
+        if not ready:
+            box.update(f"[b {PINK}]Manga mode needs its catalog.[/]\n\n"
+                       f"Press [b {PINK}]C[/] to download it from MangaBaka (about 200 MB, once). It is the same public file for "
+                       "everybody:\nnothing about you or your collection is sent.\n\n"
+                       "[dim]Afterwards I imports your reading history from a Mihon, Tachiyomi or Suwayomi backup.\n"
+                       "Data: mangabaka.org, CC BY-NC-SA 4.0[/dim]")
+        elif not n:
+            box.update(f"[{PEACH}]Your reading list is empty.[/] Press [b {PINK}]I[/] to import a Mihon / Tachiyomi / Suwayomi "
+                       "backup, or mark what you've read (v) in the picks below. Until then they follow your anime taste.")
+        box.display = not ready or not n
+        if ready:
+            self.query("#manga-disc DataTable" if tabs.active == "manga-disc" else "#manga-lib DataTable").first().focus()
+
+    @on(TabbedContent.TabActivated)
+    def _tab(self, e: TabbedContent.TabActivated) -> None:
+        e.stop()          # the app's own handler is about the anime tabs
+        if e.pane.id == "manga-lib":
+            self.query_one(LibraryPane).reload()
+        self.query(f"#{e.pane.id} DataTable").first().focus()
+
+    def action_leave(self) -> None:
+        self.app.pop_screen()
+
+    def action_stay(self) -> None:
+        self.app.notify("that belongs to anime mode: press M to go back", timeout=3)
+
+    def action_show(self, tab: str) -> None:
+        self.query_one(TabbedContent).active = tab
+
+    def action_import_backup(self) -> None:
+        if not self.medium_core.catalog_ready():
+            self.app.notify("the catalog comes first: press C", severity="warning")
+            return
+
+        def go(path: str | None) -> None:
+            if path and path.strip():
+                self.app.notify("reading the backup…", timeout=3)
+                self._import(path.strip().strip("'\""))
+        self.app.push_screen(Prompt("Path of a Mihon / Tachiyomi / Suwayomi backup (.tachibk). It is only read.",
+                                    self.medium_core.db.kv_get("manga.backup_path") or "~/"), go)
+
+    @work(thread=True, exclusive=True, group="manga")
+    def _import(self, path: str) -> None:
+        from ..manga.backup import import_reading, read_backup
+        core = Core(paths=self.app.core.paths, recover=False, medium="manga")
+        try:
+            r = import_reading(core.db, read_backup(path))
+            core.db.kv_set("manga.backup_path", path)
+        except (OSError, ValueError) as e:
+            self.app.call_from_thread(self.app.notify, f"could not import it: {e}", severity="error", timeout=10)
+            return
+        finally:
+            core.db.close()
+        missed = r["unmatched"]
+        msg = f"{r['series']} series on your reading list"
+        if missed:
+            msg += f"; {len(missed)} not recognised: {', '.join(missed[:4])}{'…' if len(missed) > 4 else ''}"
+        self.app.call_from_thread(self._imported, msg)
+
+    def _imported(self, msg: str) -> None:
+        self.app.notify(msg, title="Backup imported", timeout=12)
+        self.refresh_setup()
+        self.query_one(LibraryPane).reload()
+        self.query_one(DiscoverPane).action_run()
+
+    @work(thread=True, exclusive=True, group="manga")
+    def action_catalog(self) -> None:
+        from ..manga.catalog import download_dump, import_dump
+        say = lambda m: self.app.call_from_thread(self._progress, m)  # noqa: E731
+        core = Core(paths=self.app.core.paths, recover=False, medium="manga")
+        shown = [-1]
+        try:
+            def got(done: int, total: int) -> None:
+                pct = done * 100 // max(total, 1)
+                if pct != shown[0]:
+                    shown[0] = pct
+                    say(f"downloading the manga catalog… {pct}% of {human(total)}")
+            say("asking MangaBaka for today's catalog…")
+            path, date = download_dump(core.paths.cache_dir / "mangabaka", got)
+            st = import_dump(core.db, path, date=date, limits=core.settings.limits,
+                             progress=lambda m: say(f"importing: {m}…"))
+            path.unlink(missing_ok=True)      # 600 MB that is not needed again
+        except Exception as e:  # noqa: BLE001 - reported, never fatal
+            _log.exception("manga catalog update failed")
+            self.app.call_from_thread(self.app.notify, f"manga catalog update failed: {e}", severity="error", timeout=12)
+            self.app.call_from_thread(self.refresh_setup)
+            return
+        finally:
+            core.db.close()
+        self.app.call_from_thread(self._catalog_done, st["series"], date)
+
+    def _progress(self, text: str) -> None:
+        self.app.sub_title = text
+        if not self.query_one(TabbedContent).display:
+            self.query_one("#manga-setup", Static).update(f"[{MINT}]{_e(text)}[/]")
+
+    def _catalog_done(self, series: int, date: str) -> None:
+        self.app.notify(f"{series:,} manga, as of {date}", title="Manga catalog ready", timeout=8)
+        self.app.sub_title = ""
+        self.refresh_setup()
+        self.query_one(DiscoverPane)._load_vocabulary()
+        self.query_one(LibraryPane).reload()
 
 
 class DuplicatesPane(Vertical):
@@ -2101,6 +2536,7 @@ class AnimeHoundTUI(App):
         Binding("question_mark", "help", "Help"),
         *[Binding(f"f{i}", f"tab('{t}')", show=False) for i, t in
           enumerate(("dash", "lib", "review", "org", "disc", "dup", "hist", "search"), 1)],
+        Binding("M", "manga", "Manga mode"),
         Binding("S", "scan", "Scan"), Binding("ctrl+d", "downloads", "Downloads"), Binding("C", "catalog", show=False), Binding("q", "quit", "Quit"),
     ]
 
@@ -2260,6 +2696,16 @@ class AnimeHoundTUI(App):
     def action_help(self) -> None:
         self.push_screen(HelpScreen())
 
+    _manga_core: Core | None = None
+
+    def action_manga(self) -> None:
+        """Switch to manga mode: the same Discover and library, on the manga catalog."""
+        if isinstance(self.screen, (ModalScreen, MangaScreen)) or isinstance(self.focused, Input):
+            return
+        if self._manga_core is None:
+            self._manga_core = Core(paths=self.core.paths, _settings=self.core.settings, recover=False, medium="manga")
+        self.push_screen(MangaScreen(self._manga_core))
+
     def get_system_commands(self, screen):
         """ctrl+p palette: every screen and global action, searchable by name."""
         from textual.app import SystemCommand
@@ -2273,6 +2719,7 @@ class AnimeHoundTUI(App):
                                      ("7", "hist", "History", "applied plans and rollback"),
                                      ("8", "search", "Search", "nyaa and XDCC")):
             yield SystemCommand(f"Go to {name}  ({key})", what, lambda t=tab: self.action_tab(t))
+        yield SystemCommand("Manga mode  (M)", "manga picks, reading list, Mihon backup import", self.action_manga)
         yield SystemCommand("Scan all folders  (S)", "read-only rescan in the background", self.action_scan)
         yield SystemCommand("Downloads  (ctrl+d)", "torrents waiting for the client, XDCC progress",
                             self.action_downloads)
@@ -2299,7 +2746,8 @@ class AnimeHoundTUI(App):
         on = state(self.core.settings, BY_NAME[name]) == "off"
         switch(self.core.settings, name, on)
         self.core.save_settings()
-        self.notify(f"left out again: {BY_NAME[name].what}" if on else f"no longer left out: {BY_NAME[name].what}",
+        note = f". It {BY_NAME[name].note}" if BY_NAME[name].note else ""
+        self.notify((f"left out again: {BY_NAME[name].what}" if on else f"no longer left out: {BY_NAME[name].what}") + note,
                     title=f"Limit {name}: {'on' if on else 'off'}", timeout=6)
 
     def toggle_setting(self, attr: str) -> None:

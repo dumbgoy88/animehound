@@ -25,14 +25,14 @@ from typing import TYPE_CHECKING, Callable
 
 import numpy as np
 
-from .features import FORMATS
-
 if TYPE_CHECKING:
     from .engine import Recommender, RecParams, RecResult
     from .profile import TasteModel
 
 SPECIAL_MODES = ("shelves", "time_machine", "taste_gaps", "seen_sweep")
 SEASONS = ["WINTER", "SPRING", "SUMMER", "FALL"]
+# shelves worth showing for a single title
+SAME_STORY = {"You've read the manga", "Continue after the anime", "You know the anime"}
 
 
 # LIMITS-RESULTS[shelf-pool]: shelves are cut from the best few hundred matches; a shelf that would hold under 3 is dropped
@@ -117,7 +117,7 @@ def _fill(shelves: list[tuple[str, str, Callable[[dict], bool]]], pool: list[dic
         for it in cands:
             uniq.setdefault(it["title"].casefold(), it)
         cands = list(uniq.values())[: per * 2]
-        if len(cands) < min_size:
+        if len(cands) < (1 if name in SAME_STORY else min_size):
             continue
         keep = sorted(rng.choice(len(cands), size=min(per, len(cands)), replace=False,
                                  p=_rank_weights(len(cands))))
@@ -169,18 +169,30 @@ def _bare(rec: Recommender, i: int, score: float, reasons: list[str]) -> dict:
     tags = [F.tag_names[c] for c, _ in sorted(zip(row.indices, row.data), key=lambda t: -t[1])[:6]]
     y = F.year[i]
     return {"anime_id": int(F.ids[i]), "rank": 0, "score": round(float(score), 4), "title": F.titles[i],
-            "year": None if np.isnan(y) else int(y), "format": FORMATS[F.fmt[i]],
+            "year": None if np.isnan(y) else int(y), "format": F.formats[F.fmt[i]],
             "explanation": {"reasons": reasons, "mismatches": [], "matching_tags": tags, "related_library": [],
                             "signals": {}, "contributions": {}, "metadata_confidence": None,
                             "sources": ["offline catalog"],
                             "popularity_percentile": round(float(1 - F.pop_rank[i]), 3)}}
 
 
+def _is_niche(F, i: int) -> bool:
+    return F.pop_rank[i] >= 0.6 if np.isnan(F.members[i]) else F.members[i] < (8_000 if F.medium == "manga" else 60_000)
+
+
+def _fame(F, i: int) -> str:
+    n = F.members[i]
+    if np.isnan(n):
+        return "Listed by nearly every database."
+    return f"{int(n):,} people {'rated' if F.medium == 'manga' else 'list'} it."
+
+
 def _distinct_tags(rec: Recommender, model: TasteModel, n: int) -> list[int]:
     F = rec.F
     pv = model.pos_vec
     cols = [int(c) for c in np.argsort(-pv) if pv[c] > 0]
-    return [c for c in cols if not F.is_genre[c]][:n]
+    # LIMITS-RESULTS[safety-child-taste]: safety rule by Claude, no switch: nor as a shelf
+    return [c for c in cols if not F.is_genre[c] and not F.no_theme[c]][:n]
 
 
 def _genre_tags(rec: Recommender, model: TasteModel, n: int) -> list[int]:
@@ -207,6 +219,20 @@ def _shelves(rec: Recommender, p: RecParams, model: TasteModel, rng) -> tuple[li
     personal: list[tuple[str, str, Callable]] = []
     general: list[tuple[str, str, Callable]] = []
 
+    # the same story in the other medium
+    cross_pool: list[dict] = []
+    if rec.cross and rec.cross.known:
+        cross_pool = _pool(rec, p, model, max(40, per * 4), only_anime=list(rec.cross.known), require_evidence=False,
+                           rest_seen=False)
+        ids = {it["anime_id"] for it in cross_pool}
+        pool += [it for it in cross_pool if it["anime_id"] not in {x["anime_id"] for x in pool}]
+        if F.medium == "manga":
+            more = {i for i in ids if rec.cross.known[i].get("end")}
+            personal.append(("Continue after the anime", "", lambda it: it["anime_id"] in more))
+            personal.append(("You know the anime", "", lambda it: it["anime_id"] in ids))
+        else:
+            personal.append(("You've read the manga", "", lambda it: it["anime_id"] in ids))
+
     # because you liked X: the library titles candidates most often resemble
     liked = {F.titles[F.index[a]] for a, w in model.weights.items() if w >= 0.5 and a in F.index}
     src = Counter(t for it in pool for t in it["explanation"].get("related_library", [])[:1])
@@ -215,6 +241,16 @@ def _shelves(rec: Recommender, p: RecParams, model: TasteModel, rng) -> tuple[li
     for t in _pick(rng, because, 3):
         personal.append((f"Because you liked {t}", f"Close to {t}",
                          lambda it, t=t: t in it["explanation"].get("related_library", [])))
+
+    # authors you like (manga; for anime the staff list is too long to mean "by")
+    if F.medium == "manga" and model.staff_aff.any():
+        P = F.P.tocsr()
+        by = Counter(int(c) for it in pool for c in P.indices[P.indptr[_row(rec, it)]:P.indptr[_row(rec, it) + 1]])
+        authors = [int(c) for c in np.argsort(-model.staff_aff)[:400] if model.staff_aff[c] > 0 and by[int(c)] >= 3][:6]
+        for c in _pick(rng, authors, 2):
+            name = F.staff_names[c]
+            personal.append((f"More by {name}", f"By {name}, whose work you've read",
+                             lambda it, c=c: c in P.indices[P.indptr[_row(rec, it)]:P.indptr[_row(rec, it) + 1]]))
 
     # studios you like
     studio_n = Counter(s for it in pool for s in _main_studios(rec, _row(rec, it)))
@@ -227,7 +263,8 @@ def _shelves(rec: Recommender, p: RecParams, model: TasteModel, rng) -> tuple[li
     # themes and genres you like
     for c in _pick(rng, _distinct_tags(rec, model, 15), 3):
         tag = F.tag_names[c]
-        personal.append((f"{tag.capitalize()} you haven't seen", f"Has '{tag}', a theme you keep coming back to",
+        personal.append((f"{tag.capitalize()} you haven't {'read' if F.medium == 'manga' else 'seen'}",
+                         f"Has '{tag}', a theme you keep coming back to",
                          lambda it, c=c: _has_tag(rec, _row(rec, it), c)))
     for c in _pick(rng, _genre_tags(rec, model, 5), 1):
         tag = F.tag_names[c]
@@ -236,20 +273,26 @@ def _shelves(rec: Recommender, p: RecParams, model: TasteModel, rng) -> tuple[li
     fmt = lambda it: it["format"]  # noqa: E731
     eps = lambda it: F.episodes[_row(rec, it)]  # noqa: E731
     score = lambda it: F.score[_row(rec, it)]  # noqa: E731
-    pop = lambda it: F.pop_rank[_row(rec, it)]  # noqa: E731
     sig = lambda it, k: it["explanation"].get("signals", {}).get(k, 0)  # noqa: E731
     general += [
-        ("Fans of your favourites also love", "Recommended by fans of anime you like",
-         lambda it: sig(it, "community") >= 0.6),
+        ("Fans of your favourites love these", "", lambda it: sig(it, "fans") >= 0.995),
+        ("Acclaimed (8.0+)", "", lambda it: score(it) >= 8.0),
+        ("Under the radar", "Well liked, but few people know it",
+         lambda it: _is_niche(F, _row(rec, it)) and (np.isnan(score(it)) or score(it) >= 7.0)),
+        ("Old-school (before 2000)", "", lambda it: (it["year"] or 9999) < 2000),
+        ("Recent (2020 and later)", "", lambda it: (it["year"] or 0) >= 2020),
+    ]
+    general += [
+        ("One-shots", "A complete story in one sitting", lambda it: fmt(it) == "ONE_SHOT"),
+        ("Short and finished (up to 40 chapters)", "Complete, and short enough for a weekend",
+         lambda it: 2 <= eps(it) <= 40 and F.status[_row(rec, it)] == "FINISHED"),
+        ("Long and finished (150+ chapters)", "Complete: no waiting for the next chapter",
+         lambda it: eps(it) >= 150 and F.status[_row(rec, it)] == "FINISHED"),
+    ] if F.medium == "manga" else [
         ("Movie night", "A film: one evening, done", lambda it: fmt(it) == "MOVIE"),
         ("Short binges (13 episodes or fewer)", "A short series you can finish in a weekend",
          lambda it: fmt(it) == "TV" and eps(it) <= 13),
         ("OVAs and specials", "", lambda it: fmt(it) in ("OVA", "ONA", "SPECIAL")),
-        ("Acclaimed (8.0+)", "", lambda it: score(it) >= 8.0),
-        ("Under the radar", "Well liked but few people have seen it",
-         lambda it: pop(it) >= 0.6 and (np.isnan(score(it)) or score(it) >= 7.0)),
-        ("Old-school (before 2000)", "", lambda it: (it["year"] or 9999) < 2000),
-        ("Recent (2020 and later)", "", lambda it: (it["year"] or 0) >= 2020),
         ("Long runs to sink into (40+ episodes)", "", lambda it: fmt(it) == "TV" and eps(it) >= 40),
     ]
     rng.shuffle(general)
@@ -268,8 +311,8 @@ def _shelves(rec: Recommender, p: RecParams, model: TasteModel, rng) -> tuple[li
     items = _fill(order, pool, per, p.count, rng, _shortest(rec))
     note = None
     if model.n_positive < 10:
-        note = (f"Your taste profile has only {model.n_positive} liked title(s). Rate more anime (Library: r then "
-                "a digit), or run the seen_sweep mode, for sharper shelves.")
+        note = (f"Your taste profile has only {model.n_positive} liked title(s). Rate a few more (Library: r then "
+                "a digit), or run the seen-it sweep, for sharper shelves.")
     return items, note
 
 
@@ -306,7 +349,7 @@ def _time_machine(rec: Recommender, p: RecParams, model: TasteModel, rng) -> tup
         items += _shelve(groups[g], g, f"Among the best of {year} for you")
     n_seen = seen_years.get(year, 0)
     note = (f"Time machine: {year}{' (picked at random from years you have barely explored)' if picked else ''}. "
-            f"You've seen or own {n_seen} anime from {year}. Type a year in the box (e.g. 1994) to pick one.")
+            f"You know {n_seen} {rec.medium} from {year}. Type a year in the box (e.g. 1994) to pick one.")
     return items, note
 
 
@@ -336,6 +379,8 @@ def _taste_gaps(rec: Recommender, p: RecParams, model: TasteModel, rng) -> tuple
     disliked = model.neg_vec > 0.05 if model.neg_vec.any() else np.zeros(F.X.shape[1], dtype=bool)
     hidden = np.zeros(F.X.shape[1], dtype=bool)
     hidden[list(model.hidden_tags)] = True
+    # LIMITS-RESULTS[safety-child-taste]: safety rule by Claude, no switch: child-character tags are not offered as a gap
+    hidden |= F.no_theme
     for c in np.argsort(-support)[:300]:
         c = int(c)
         if count[c] < 4 or disliked[c] or hidden[c]:
@@ -347,7 +392,8 @@ def _taste_gaps(rec: Recommender, p: RecParams, model: TasteModel, rng) -> tuple
         tag = F.tag_names[c]
         k = int(seen_tag[c])
         gaps.append((float(support[c]) * (1 - seen_share / cand_share), f"Under-explored: {tag} (you know {k})",
-                     f"You know {k} anime with '{tag}', fewer than your taste suggests; fans of your favourites rate these", lambda it, c=c: _has_tag(rec, _row(rec, it), c)))
+                     f"You know {k} {rec.medium} with '{tag}', fewer than your taste suggests",
+                     lambda it, c=c: _has_tag(rec, _row(rec, it), c)))
 
     # studios you've never watched that keep showing up
     seen_studio = Counter(s for i in known for s in _main_studios(rec, int(i)))
@@ -373,8 +419,9 @@ def _taste_gaps(rec: Recommender, p: RecParams, model: TasteModel, rng) -> tuple
         if n_d >= 4 and dec_seen[d] / nk < 0.35 * n_d / len(top):
             gaps.append((w * 0.7, f"Under-explored: the {d}s (you know {dec_seen[d]})", f"From the {d}s, a decade you've skipped",
                          lambda it, d=d: bool(it["year"]) and it["year"] // 10 * 10 == d))
-    fmt_seen = Counter(FORMATS[F.fmt[i]] for i in known)
-    for f, label in (("MOVIE", "movies"), ("OVA", "OVAs")):
+    fmt_seen = Counter(F.formats[F.fmt[i]] for i in known)
+    for f, label in ((("ONE_SHOT", "one-shots"), ("MANHWA", "Korean manhwa")) if F.medium == "manga" else
+                     (("MOVIE", "movies"), ("OVA", "OVAs"))):
         n_f = sum(1 for it in top if it["format"] == f)
         if n_f >= 4 and fmt_seen[f] / nk < 0.35 * n_f / len(top):
             gaps.append((0.5, f"Under-explored: {label} (you know {fmt_seen[f]})", f"You rarely watch {label}",
@@ -397,9 +444,10 @@ def _seen_sweep(rec: Recommender, p: RecParams, model: TasteModel, rng) -> tuple
     F = rec.F
     st = rec._state_sets()
     skip = st["watched"] | st["rated"] | st["decided"] | st["owned"] | st["not_interested"]
-    ok = rec._origin_ok() & (p.include_adult | ~F.adult)
+    # LIMITS-RESULTS[safety-minors]: safety rule by Claude, no switch: sexual content involving minors
+    ok = rec._origin_ok() & ~F.minors & (p.include_adult | ~F.adult)
     if rec.limits.sweep:
-        ok &= np.isin(F.fmt, [FORMATS.index("TV"), FORMATS.index("MOVIE"), FORMATS.index("ONA")])
+        ok &= np.isin(F.fmt, [F.formats.index(f) for f in ("TV", "MOVIE", "ONA", "MANGA", "MANHWA") if f in F.formats])
     if F.duplicate is not None and rec.limits.duplicates:
         ok &= ~F.duplicate
     if p.decades:
@@ -407,6 +455,12 @@ def _seen_sweep(rec: Recommender, p: RecParams, model: TasteModel, rng) -> tuple
         for d in p.decades:
             dm |= (F.year >= d) & (F.year < d + 10)
         ok &= dm
+    # LIMITS-RESULTS[resting]: in the sweep, titles offered twice and left alone
+    if p.rest_seen:
+        for a, points in rec._shown_undecided().items():      # offered twice and left alone: probably never seen
+            i = F.index.get(a)
+            if i is not None and points >= 2:
+                ok[i] = False
     order = np.argsort(F.pop_rank, kind="stable")
     fr_seen: set[int] = set()
     for a in skip:  # seen one installment = probably know the franchise; offer the next most popular only once
@@ -440,8 +494,8 @@ def _seen_sweep(rec: Recommender, p: RecParams, model: TasteModel, rng) -> tuple
         label = f"{int(y) // 10 * 10}s hits" if not np.isnan(y) else "Hits, year unknown"
         groups.setdefault(label, []).append(
             _bare(rec, i, 1 - F.pop_rank[i],
-                  ["One of the most watched anime. Seen it? v = seen, r then 1-9 = seen and rated, "
-                   "n = not interested, s = not sure"]))
+                  [_fame(F, i) + (" Read it? v = read" if F.medium == "manga" else " Seen it? v = seen")
+                   + ", r then 1-9 = also rate it, n = not interested, s = not sure"]))
     items = []
     for g in sorted(groups, key=lambda g: g, reverse=True):
         for it in groups[g]:

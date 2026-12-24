@@ -31,9 +31,14 @@ class App:
     # crash recovery and one-off catalog fixes belong to app startup; background
     # workers of a running app pass recover=False
     recover: bool = True
+    # "manga" opens the manga catalog and reading list (its own database file, see animehound.manga)
+    medium: str = "anime"
 
     @cached_property
     def db(self) -> Database:
+        if self.medium == "manga":
+            from .manga import db_file
+            return Database(db_file(self.paths.ensure()))
         db = open_db(self.paths)
         # Resolve any operations interrupted by a crash before doing anything else.
         from .fsops import recover_interrupted
@@ -92,9 +97,36 @@ class App:
         from .organize.planner import Organizer
         return Organizer(self.db, self.settings, self.torrents())
 
+    def other_medium(self) -> "App | None":
+        """The anime side of manga mode and the other way round; None while there is no manga catalog."""
+        from .manga import db_file
+        if not db_file(self.paths).exists():
+            return None
+        return App(paths=self.paths, _settings=self._settings, recover=False,
+                   medium="anime" if self.medium == "manga" else "manga")
+
     def recommender(self):
         from .recommend.engine import Recommender
-        return Recommender(self.db, self.settings.classification, limits=self.settings.limits)
+        return Recommender(self.db, self.settings.classification, cross=self._cross_media(),
+                           limits=self.settings.limits)
+
+    def _cross_media(self):
+        """What the other medium knows about this one. Never worth failing a recommendation run for."""
+        other = self.other_medium()
+        if other is None:
+            return None
+        try:
+            from .manga import links
+            if self.medium == "anime":
+                return links.for_anime(self.db, other.db)
+            # until there is a reading list, your anime taste is the best guess at your manga taste
+            known = self.db.scalar("SELECT count(*) FROM user_anime WHERE rating IS NOT NULL OR episodes_watched>0")
+            return links.for_manga(other.db, self.db, seed_scale=0.6 if (known or 0) < 10 else 0.0)
+        except Exception:  # noqa: BLE001
+            logging.getLogger("animehound.manga").exception("could not link manga and anime")
+            return None
+        finally:
+            other.db.close()
 
     def catalog_ready(self) -> bool:
         return bool(self.db.scalar("SELECT count(*) FROM anime"))
@@ -110,9 +142,26 @@ class App:
         from pathlib import Path
         path = Path(source) if source else download_offline_db(self.paths.catalog_cache)
         stats = import_offline_db(self.db, path, progress=progress)
+        try:
+            stats["details"] = self.update_details()
+        except Exception as e:  # noqa: BLE001 - synopses and fan data are extras: the catalog itself is in
+            logging.getLogger("animehound.catalog").warning("catalog details not updated: %s", e)
+            stats["details_error"] = str(e)
         if self.db.scalar("SELECT count(*) FROM releases"):
             self.scanner().reclassify()
         return stats
+
+
+    def update_details(self, folder: str | None = None, progress=None) -> dict:
+        """Synopses, real popularity, staff and fan recommendations for the whole catalog (one public
+        dump, the same for everybody)."""
+        from pathlib import Path
+
+        from .catalog.details import download, import_details
+        src = Path(folder) if folder else self.paths.cache_dir / "details"
+        if folder is None:
+            download(src)
+        return import_details(self.db, src, progress)
 
 
 def env_display_available() -> bool:

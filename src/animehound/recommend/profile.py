@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 
@@ -10,7 +11,7 @@ import scipy.sparse as sp
 
 from ..catalog.normalize import norm_tag
 from ..db import Database, jdump, jload
-from .features import Features, _l2
+from .features import Features, _l2, medium_of
 
 FEEDBACK_WEIGHT = {"loved": 2.0, "liked": 1.2, "more_like": 1.0, "disliked": -1.5, "less_like": -0.8,
                    "dropped": -1.0, "not_interested": -0.6, "reject": -0.25, "accept": 0.25, "save_later": 0.2}
@@ -35,10 +36,13 @@ class TasteModel:
 def training_weights(db: Database) -> dict[int, float]:
     """Explicit feedback dominates; ownership alone is a weak signal."""
     w: dict[int, float] = {}
+    manga = medium_of(db) == "manga"
     for r in db.query("SELECT * FROM user_anime WHERE exclude_training=0"):
         a, v = r["anime_id"], 0.0
         if r["rating"] is not None:
             v += (r["rating"] - 5.5) / 2.0               # 10 -> +2.25, 3 -> -1.25
+        elif manga and r["episodes_watched"] and r["status"] in ("completed", "watching"):
+            v += min(1.5, 0.3 + 0.4 * math.log10(1 + r["episodes_watched"]))     # 10 chapters 0.7, 300 chapters 1.3
         elif r["status"] == "completed":
             v += 0.5
         if r["favorite"]:
@@ -81,6 +85,9 @@ def build_model(db: Database, F: Features, weights: dict[int, float] | None = No
         return vec / nrm if nrm else vec
 
     pos_vec, neg_vec = agg(F.X, pos), agg(F.X, neg)
+    # LIMITS-RESULTS[safety-child-taste]: safety rule by Claude, no switch: child-character tags never count as a taste
+    if F.no_theme is not None:
+        pos_vec[F.no_theme] = 0      # never learned as a taste, see safety.py
     # Personal tags map onto provider tags by normalized name, with user weights.
     personal_pos, personal_neg = {}, {}
     for r in db.query("SELECT t.norm, t.weight, u.polarity, count(*) c FROM user_tags u JOIN tags t ON t.id=u.tag_id "
@@ -152,6 +159,9 @@ def cluster_tastes(F: Features, weights: dict[int, float], k: int | None = None,
     idx = np.array([i for i, _ in liked])
     w = np.array([v for _, v in liked])
     Xl = F.X[idx].toarray()
+    # LIMITS-RESULTS[safety-child-taste]: safety rule by Claude, no switch: nor do they name a taste cluster
+    if F.no_theme is not None:
+        Xl[:, F.no_theme] = 0
     k = k or int(np.clip(round(np.sqrt(len(liked) / 2)), 1, 8))
     k = min(k, len(liked))
     # farthest-first init (deterministic), then spherical k-means

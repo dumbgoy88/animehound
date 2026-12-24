@@ -39,6 +39,9 @@ DROPS = {
     "decade filter": "your-filters", "not retro (before 2005)": "mode-filters", "year range": "your-filters",
     "below minimum score": "your-filters", "too popular": "your-filters", "episode count": "your-filters",
     "missing tag '{t}'": "your-filters", "unknown tag '{t}'": "your-filters", "has excluded tag '{t}'": "your-filters",
+    "sexual content involving minors": "safety-minors", "sexual content (you asked for child characters)": "safety-child-terms",
+    "resting: shown {REST_AFTER:.0f}+ times without a decision": "resting", "not on the shortlist": "your-filters",
+    "no '{group[0]}'": "your-filters", "not finished": "your-filters",
     "genre strictness": "your-filters", "no meaningful connection to your taste": "evidence",
 }
 
@@ -124,6 +127,29 @@ def test_recommendation_switches(db, rated):
     assert len(both & set(on)) == 1 and both <= set(picks(db, "one_per_franchise"))
     rated.feedback(aid(db, "Mushishi"), "reject")                       # your own decision, not a limit
     assert "Mushishi" not in picks(db, "already_known")
+
+
+def test_resting_and_mood_switches(db, rated):
+    from animehound.recommend.features import load_features
+    from animehound.recommend.query import parse
+    for _ in range(3):
+        first = Recommender(db).run(RecParams(count=60, seed=1)).items[0]
+    db.execute("UPDATE rec_items SET rank=1 WHERE anime_id=?", (first["anime_id"],))
+    assert first["title"] not in picks(db) and first["title"] in picks(db, "resting")
+    tags = load_features(db).tag_norm_col
+    assert "horror" in parse("cozy", tags).params["exclude_tags"]
+    assert "exclude_tags" not in parse("cozy", tags, mood_words=False).params
+
+
+def test_safety_rules_are_listed_and_cannot_be_switched(isolated_home, capsys):
+    from animehound.cli.main import main
+    rules = [x for x in LIMITS if "safety rule" in x.fixed]
+    assert {x.name for x in rules} == {"safety-minors", "safety-child-terms", "safety-child-taste", "safety-manga-children",
+                                       "manga-pornographic"}
+    assert main(["limits"]) == 0
+    shown = capsys.readouterr().out
+    assert all(x.name[:12] in shown for x in rules) and "safety rule by Claude" in " ".join(shown.split())
+    assert main(["limits", "off", "safety-minors"]) == 0 and "has no switch" in capsys.readouterr().err
 
 
 def test_sweep_and_shelf_switches(db, rated):
