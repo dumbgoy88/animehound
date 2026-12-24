@@ -163,9 +163,9 @@ class EpisodeDialog(QDialog):
             self._play([f for f in files[i:] if f["is_extra"] == r["is_extra"]])
 
     def toggle_watched(self):
+        from ..library.media import mark_file
         for r in self.view.selected_rows():
-            if not r["is_extra"] and r["episode"] is not None:
-                self.core.library.mark_episode(self.anime_id, r["episode"], not r["watched"])
+            mark_file(r, self.core.db, not r["watched"])
         self.reload()
 
 

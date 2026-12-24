@@ -169,6 +169,11 @@ class App:
         return stats
 
 
+    def sync_plex(self, dry_run: bool = False):
+        """Bring in what you watched and rated in Plex; returns a plex.Report."""
+        from . import plex
+        return plex.sync(self.db, self.settings.plex, self.secrets, paths=self.paths, dry_run=dry_run)
+
     def update_details(self, folder: str | None = None, progress=None, derive: bool = True) -> dict:
         """Synopses, real popularity, staff and fan recommendations for the whole catalog (one public
         dump, the same for everybody)."""

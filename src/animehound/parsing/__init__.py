@@ -196,6 +196,10 @@ def parse_name(name: str, *, is_dir: bool = False) -> ParsedRelease:
         pr.episode, pr.episode_end = _num(ep[0]), _num(ep[-1])
         if not is_dir or (pr.episode_end or 0) > (pr.episode or 0):
             pr.is_batch = pr.is_batch or is_dir
+        # "Nanaka 6-17 01 [crc]": the range belongs to the title, the number after it is the episode
+        own = None if is_dir else re.search(r"\d+-\d+[\s_]+(?:-[\s_]*)?(\d{2})(?:v\d)?[\s_]*(?:[\[(]|\.\w+$|$)", name)
+        if own:
+            pr.episode, pr.episode_end = float(own.group(1)), None
     else:
         pr.episode = _num(ep)
 

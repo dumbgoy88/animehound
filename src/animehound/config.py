@@ -170,6 +170,13 @@ class DownloadSettings(BaseModel):
     search_mode: Literal["both", "nyaa", "xdcc"] = "both"   # Search tab / Get dialog sources (ctrl+t cycles)
 
 
+class PlexSettings(BaseModel):
+    """Watch history from a Plex server (plex.py). Reads only; the token is in secrets.toml."""
+    url: str = "http://127.0.0.1:32400"
+    sync_on_start: bool = False              # also sync each time the TUI starts
+    path_map: dict[str, str] = Field(default_factory=dict)  # Plex path prefix -> local prefix (Plex in a container)
+
+
 class LimitSettings(BaseModel):
     """Switches for limits.py and LIMITS.md: true = the limit is on, false = nothing is left out by it."""
     first_page: bool = True
@@ -212,6 +219,7 @@ class Settings(BaseModel):
     providers: ProviderSettings = Field(default_factory=ProviderSettings)
     player: PlayerSettings = Field(default_factory=PlayerSettings)
     downloads: DownloadSettings = Field(default_factory=DownloadSettings)
+    plex: PlexSettings = Field(default_factory=PlexSettings)
     limits: LimitSettings = Field(default_factory=LimitSettings)
     ai: AISettings = Field(default_factory=AISettings)
     external_links: dict[str, str] = Field(default_factory=lambda: {

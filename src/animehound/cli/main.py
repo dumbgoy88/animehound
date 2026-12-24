@@ -382,6 +382,57 @@ def cmd_rollback(app: App, a) -> int:
     return 0 if res.failed == 0 else 1
 
 
+def cmd_plex(app: App, a) -> int:
+    """Connect to a Plex server and bring in what you watched there (read-only towards Plex)."""
+    from ..plex import PlexClient, PlexError
+    if app.medium != "anime":
+        err.print("Plex history is for anime; run it without --manga")
+        return 2
+    try:
+        if a.action == "connect":
+            from ..config import save_secrets
+            url = (a.url or app.settings.plex.url).rstrip("/")
+            if a.token_stdin:
+                token = sys.stdin.readline().strip()
+            else:
+                import getpass
+                con.print("In Plex Web, open one episode, then ⋯ → Get Info → View XML. The token is the text after "
+                          "X-Plex-Token= in the address bar.", markup=False)
+                token = getpass.getpass("Plex token (not shown): ").strip()
+            with PlexClient(url, token) as p:
+                n = len(p.get("/library/sections").get("Directory") or [])
+            app.settings.plex.url = url
+            app.save_settings()
+            sec = app.secrets
+            sec["plex"] = {"token": token}
+            save_secrets(sec, app.paths)
+            con.print(f"connected to Plex ({n} libraries). Next: animehound plex sync --dry-run", markup=False)
+            return 0
+        r = app.sync_plex(dry_run=a.dry_run)
+    except PlexError as e:
+        err.print(str(e), markup=False)
+        return 1
+    if r.new:
+        t = Table("anime", "new episodes")
+        for i, eps in sorted(r.new.items(), key=lambda x: r.titles[x[0]].casefold()):
+            t.add_row(r.titles[i], ", ".join(f"{e:g}" for e in sorted(eps)))
+        con.print(t)
+    for i, stars in r.ratings.items():
+        con.print(f"rating {stars:g}: {r.titles[i]}", markup=False)
+    con.print(("would bring in: " if a.dry_run else "brought in: ") + r.summary() + (f" ({r.known} known already)" if r.known else ""),
+              markup=False)
+    for shows, why in ((r.unsure, "not a confirmed anime match yet; confirm it in Review and sync again"),
+                       (r.no_episode, "specials, or a season that can't be told apart"),
+                       (r.unknown_file, "the file is not in a folder AnimeHound scans"),
+                       (r.gone, "no longer in Plex"),
+                       (r.not_anime, "not anime")):
+        if shows:
+            con.print(f"left out, {why}: " + ", ".join(f"{s} ({n})" for s, n in shows.most_common()), markup=False)
+    if r.backup:
+        con.print(f"your database as it was before: {r.backup}", markup=False)
+    return 0
+
+
 def cmd_plexignore(app: App, a) -> int:
     """Show or refresh the managed .plexignore blocks; --add/--remove change which
     folders AnimeHound maintains."""
@@ -1010,6 +1061,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--batch")
     s.add_argument("-y", "--yes", action="store_true")
     s.set_defaults(fn=cmd_rollback)
+
+    s = sub.add_parser("plex", help="bring in what you watched and rated in Plex (Plex itself is never changed)")
+    s.add_argument("action", choices=["connect", "sync"])
+    s.add_argument("--url", help="address of the server (default http://127.0.0.1:32400)")
+    s.add_argument("--token-stdin", action="store_true", help="connect: read the token from standard input")
+    s.add_argument("--dry-run", action="store_true", help="sync: show what would be brought in without saving it")
+    s.set_defaults(fn=cmd_plex)
 
     s = sub.add_parser("plexignore", help="hide organized anime's raw downloads from a media server library "
                                           "rooted at the torrent folder (managed .plexignore block)")

@@ -136,6 +136,7 @@ Run `animehound COMMAND --help` for flags. With no command, `animehound` opens t
 | `profiles` | List taste profiles or refresh automatic clusters. |
 | `completeness` | Report missing episodes and optional franchise gaps. |
 | `export` | Export library data, reports, watch lists, or a backup archive. |
+| `plex connect\|sync` | Bring in what you watched and rated in Plex. Try `plex sync --dry-run` first. |
 | `import` | Import watch status, progress, and scores from MAL XML or AniList JSON. |
 | `enrich` | Fetch additional metadata for selected titles or use `--relevant` for library titles, rated titles, and recent recommendation candidates. |
 | `torrents sync\|list\|add-client` | Refresh or list snapshots, or configure a torrent client. |
@@ -169,6 +170,25 @@ api_key = "YOUR_ENDPOINT_API_KEY"
 ```
 
 The MAL client ID opts into official MAL metadata enrichment when online enrichment runs. A TMDB key or read token enables an optional classification check for weak catalog matches (score below 0.9). A confident TMDB match to live action or non-Japanese animation lowers anime confidence. The optional AI key authenticates to the endpoint configured under `[ai]` in `config.toml`.
+
+## Watch history from Plex
+
+```sh
+animehound plex connect          # asks for the token, which goes to secrets.toml
+animehound plex sync --dry-run   # shows what would be brought in
+animehound plex sync
+```
+
+In the TUI, press `ctrl+p` and type `plex`. Syncing at startup is off until you turn it on there (`plex.sync_on_start`).
+
+- Plex is only read. The token goes only to the address you connect to, and nothing about your library is sent.
+- Episodes are recognised by their file, not by title. Only what you finished counts, not what you stopped halfway.
+- Ratings and statuses you set in AnimeHound are never replaced, and an episode you unmark stays unmarked until you watch it again.
+- The first sync saves a copy of the database beforehand.
+- Left out, and listed after each sync: files that are not in a folder AnimeHound scans, matches you haven't confirmed yet, specials, and seasons of a batch that can't be told apart.
+- For Plex in a container, set `path_map` under `[plex]` in `config.toml`, for example `path_map = { "/data" = "/home/you/media" }`.
+
+Shows you finished no longer turn up as recommendations (`already-known` in [LIMITS.md](LIMITS.md)).
 
 ## Uninstall and keep your data
 

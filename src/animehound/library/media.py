@@ -14,6 +14,7 @@ from typing import Callable
 
 from ..config import Settings
 from ..db import Database, jdump
+from .seasons import EpisodeFinder
 
 FFPROBE_TIMEOUT = 30
 
@@ -101,14 +102,17 @@ def episode_files(db: Database, anime_id: int, *, include_extras: bool = False) 
     """Playable files for an anime: main episodes in order (one per episode number;
     hardlinked copies collapsed), optionally followed by extras (Bonus/NCOP/...).
 
-    Each row: id, path, episode, season, is_extra, watched, release.
+    Each row: id, path, episode, season, is_extra, watched, release, and target:
+    (anime id, episode numbers) that watching it counts for, which is another entry
+    for the later seasons of a batch, or None when it counts for nothing.
     """
-    rows = db.query("SELECT f.id, f.path, f.episode, f.episode_end, f.season, f.parsed, f.dev, f.inode, "
+    rows = db.query("SELECT f.id, f.release_id, f.path, f.episode, f.episode_end, f.season, f.parsed, f.dev, f.inode, "
                     "r.path AS release_path, lr.kind AS root_kind FROM files f "
                     "JOIN release_effective r ON r.id=f.release_id JOIN library_roots lr ON lr.id=r.root_id "
                     "WHERE r.eff_anime_id=? AND f.kind='video' AND f.status='present' AND f.is_partial=0 "
                     "ORDER BY lr.kind='library' DESC, f.path", (anime_id,))
-    watched = {r[0] for r in db.query("SELECT episode FROM watch_progress WHERE anime_id=?", (anime_id,))}
+    finder = EpisodeFinder(db)
+    seen: dict[int, set[float]] = {}
     seen_inode: set = set()
     seen_ep: set = set()
     main, extras = [], []
@@ -122,7 +126,10 @@ def episode_files(db: Database, anime_id: int, *, include_extras: bool = False) 
         pr = json.loads(d.pop("parsed") or "{}")
         d["is_extra"] = bool(pr.get("is_extra"))
         d["release"] = os.path.basename(d.pop("release_path"))
-        d["watched"] = d["episode"] in watched and not d["is_extra"] and d["season"] != 0
+        t = d["target"] = finder.find({**d, "anime_id": anime_id})
+        if t and t[0] not in seen:
+            seen[t[0]] = {x[0] for x in db.query("SELECT episode FROM watch_progress WHERE anime_id=?", (t[0],))}
+        d["watched"] = bool(t) and all(e in seen[t[0]] for e in t[1])
         if d["is_extra"]:
             extras.append(d)
             continue
@@ -139,11 +146,12 @@ def episode_files(db: Database, anime_id: int, *, include_extras: bool = False) 
 
 
 def next_unwatched(db: Database, anime_id: int) -> dict | None:
-    watched = {r[0] for r in db.query("SELECT episode FROM watch_progress WHERE anime_id=?", (anime_id,))}
     for f in episode_files(db, anime_id):
         if f["season"] == 0:
             continue   # specials are listed, but "next episode" means the main series
-        if f["episode"] is None or f["episode"] not in watched:
+        if f["episode"] is not None and not f["target"]:
+            continue   # can't be marked as watched, so it would come up as next forever
+        if not f["watched"]:
             return f
     return None
 
@@ -241,14 +249,22 @@ class PlayerSession:
 
 
 def mark_watched_by_path(db: Database, path: str) -> bool:
-    r = db.one("SELECT f.episode, f.season, f.parsed, r.eff_anime_id AS anime_id FROM files f JOIN release_effective r "
-               "ON r.id=f.release_id WHERE f.path=?", (path,))
-    if not r or r["anime_id"] is None or r["episode"] is None:
+    r = db.one("SELECT f.release_id, f.episode, f.episode_end, f.season, f.parsed, r.eff_anime_id AS anime_id "
+               "FROM files f JOIN release_effective r ON r.id=f.release_id WHERE f.path=?", (path,))
+    if not r:
         return False
-    if json.loads(r["parsed"] or "{}").get("is_extra") or r["season"] == 0:
-        return False  # bonus/NCOP/specials numbering is not the episode numbering
+    return mark_file({"target": EpisodeFinder(db).find(
+        {**dict(r), "is_extra": bool(json.loads(r["parsed"] or "{}").get("is_extra"))})}, db)
+
+
+def mark_file(f: dict, db: Database, watched: bool = True) -> bool:
+    """Mark the episode(s) a row of episode_files() stands for. False = it counts for nothing."""
+    if not f["target"]:
+        return False
     from . import Library
-    Library(db).mark_episode(r["anime_id"], r["episode"])
+    anime_id, episodes = f["target"]
+    for e in episodes:
+        Library(db).mark_episode(anime_id, e, watched)
     return True
 
 

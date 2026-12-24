@@ -340,8 +340,11 @@ class EpisodePicker(ModalScreen):
         i = self._current()
         if i is None or self.files[i]["is_extra"] or self.files[i]["episode"] is None or self.files[i]["season"] == 0:
             return
+        from ..library.media import mark_file
         f = self.files[i]
-        self.core.library.mark_episode(self.anime_id, f["episode"], not f["watched"])
+        if not mark_file(f, self.core.db, not f["watched"]):
+            self.app.notify("can't tell which catalog entry this episode belongs to, so it was not marked", severity="warning")
+            return
         self.reload()
         self.query_one(DataTable).action_cursor_down()
 
@@ -2596,6 +2599,8 @@ class AnimeHoundTUI(App):
         if (hours and self.core.catalog_ready() and self.core.scanner().roots()
                 and (last is None or time.time() - last > hours * 3600)):
             self.action_scan(auto=True)
+        if self.core.settings.plex.sync_on_start:
+            self.action_plex(auto=True)
         if self.core.settings.quick_scan_seconds > 0:
             self.set_interval(max(10, self.core.settings.quick_scan_seconds), self._quick_tick)
         self._sending_waiting = False
@@ -2742,8 +2747,13 @@ class AnimeHoundTUI(App):
                             self.action_downloads)
         yield SystemCommand("Update the offline catalog  (C)", "download and import the anime database",
                             self.action_catalog)
+        yield SystemCommand("Sync watch history from Plex", "brings in what you watched there; Plex is not changed",
+                            self.action_plex)
         yield SystemCommand("Keys  (?)", "every key binding", self.action_help)
         st = self.core.settings
+        state = "on" if st.plex.sync_on_start else "off"
+        yield SystemCommand(f"Plex sync at startup: {state} → turn {'off' if state == 'on' else 'on'}",
+                            "bring in new Plex history each time AnimeHound opens", self.toggle_plex_start)
         for attr, label, help_ in (("show_mascot", "Megawan", "the mascot on the Home tab"),
                                    ("mascot_dialogue", "Megawan's remarks", "his occasional one-liners"),
                                    ("reduced_motion", "Reduced motion", "no mascot animation")):
@@ -2916,6 +2926,44 @@ class AnimeHoundTUI(App):
                 self.query_one(pane).reload()
             except Exception:  # noqa: BLE001 - a pane that can't refresh just shows old data
                 pass
+
+    _plex_running = False
+
+    def toggle_plex_start(self) -> None:
+        p = self.core.settings.plex
+        p.sync_on_start = not p.sync_on_start
+        self.core.save_settings()
+        self.notify(f"Plex sync at startup: {'on' if p.sync_on_start else 'off'}", timeout=3)
+
+    def action_plex(self, auto: bool = False) -> None:
+        if not self._plex_running:
+            self._plex_running = True
+            if not auto:
+                self.notify("reading your watch history from Plex…", timeout=4)
+            self._run_plex(auto)
+
+    @work(thread=True, group="plex")
+    def _run_plex(self, auto: bool) -> None:
+        core = Core(paths=self.core.paths, recover=False)
+        try:
+            r = core.sync_plex()
+        except Exception as e:  # noqa: BLE001 - reported, never fatal
+            _log.warning("Plex sync failed: %s", e)
+            self.call_from_thread(self.log_line, f"[yellow]Plex: {_e(e)}[/]")
+            if not auto:
+                self.call_from_thread(self.notify, str(e), title="Plex", severity="error", timeout=12)
+            return
+        finally:
+            core.db.close()
+            self._plex_running = False
+        msg = r.summary()
+        if r.unsure:
+            msg += f". Not confirmed as anime yet, see Review: {', '.join(list(r.unsure)[:4])}"
+        self.call_from_thread(self.log_line, f"Plex: {_e(msg)}")
+        if r.new or r.ratings or not auto:
+            self.call_from_thread(self.notify, msg, title="From Plex", timeout=10)
+        if r.new or r.ratings:
+            self.call_from_thread(self._after_scan)
 
     _catalog_running = False
 

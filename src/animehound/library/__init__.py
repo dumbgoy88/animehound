@@ -227,13 +227,30 @@ class Library:
         n = self.db.scalar("SELECT count(*) FROM watch_progress WHERE anime_id=?", (anime_id,))
         self._update([anime_id], episodes_watched=n)
         if watched:
-            # status follows what you actually watch (dropped / on hold are left alone)
-            total = self.db.scalar("SELECT episodes FROM anime WHERE id=?", (anime_id,))
-            status = self.db.scalar("SELECT status FROM user_anime WHERE anime_id=?", (anime_id,))
-            if status in (None, "plan_to_watch", "watching"):
-                new = "completed" if total and n >= total else "watching"
-                if new != status:
-                    self.set_status([anime_id], new)
+            self._follow_progress(anime_id, n)
+
+    def _follow_progress(self, anime_id: int, n: int) -> None:
+        """Status follows what you actually watch (dropped / on hold are left alone)."""
+        total = self.db.scalar("SELECT episodes FROM anime WHERE id=?", (anime_id,))
+        status = self.db.scalar("SELECT status FROM user_anime WHERE anime_id=?", (anime_id,))
+        if status in (None, "plan_to_watch", "watching"):
+            new = "completed" if total and n >= total else "watching"
+            if new != status:
+                self.set_status([anime_id], new)
+
+    def record_watched(self, anime_id: int, episodes: dict[float, float]) -> int:
+        """Add episodes watched elsewhere, {number: when}. Only ever adds: what is recorded
+        already keeps its date, and a higher progress count stays. Returns how many were new."""
+        with self.db.tx():
+            have = {r[0] for r in self.db.query("SELECT episode FROM watch_progress WHERE anime_id=?", (anime_id,))}
+            new = [(anime_id, e, at) for e, at in episodes.items() if e not in have]
+            if new:
+                self.db.executemany("INSERT INTO watch_progress VALUES (?,?,?)", new)
+                n = len(have) + len(new)
+                before = self.db.scalar("SELECT episodes_watched FROM user_anime WHERE anime_id=?", (anime_id,)) or 0
+                self._update([anime_id], episodes_watched=max(n, before))
+                self._follow_progress(anime_id, n)
+        return len(new)
 
     # ---------------------------------------------------------------------- tags
     def ensure_starter_tags(self) -> None:

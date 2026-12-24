@@ -7,6 +7,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ### Added
 
 - **Manga mode** (`M` in the TUI, `animehound --manga`): recommendations and a reading list for manga with a catalog of 78,000 series from MangaBaka. Imports your history from a Mihon, Tachiyomi or Suwayomi backup, tells you which chapter to continue from after an anime, and shows anime made from manga you've read.
+- **Watch history from Plex**: `animehound plex connect`, then `animehound plex sync` or `ctrl+p` → "Sync watch history from Plex". Finished episodes, dates and star ratings come over, matched by file. Plex itself is only read, and nothing you set in AnimeHound is replaced.
 - **Recommendations learned from other fans.** An optional model built from public lists knows what people with your taste like (`scripts/build_fan_model.py`), and `animehound catalog update` now also brings synopses, real popularity, staff and fan recommendations. On people not used for tuning, twice as many hidden favourites come back in the top 50 (23.5% instead of 12.3%). `animehound backtest` measures it on your own ratings.
 - **Filter Discover in plain words** (`/`): `cozy, 90s, no mecha, under 13 eps`, `movie 8+`, `like Hidamari Sketch`, with word completion and a line that says what was understood. Also in the desktop app and `animehound recommend "…"`.
 - **Discover, redesigned**: your decisions, the year, type, length and fit are always in view, shelf names are rows of their own, and synopsis, length, studio and popularity sit next to the cover. `[` and `]` return to earlier lists.
@@ -30,6 +31,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - **One show, several names**: a catalog update now merges entries the catalog itself recognizes as the same show, so it is not recommended again under its English name and its releases match with more confidence. Ratings, notes, tags and progress from every copy are kept.
 - **Releases that are gone from the disk** kept no verdict: a catalog update called them "not anime", and they would have come back as that.
 - **Catalog updates show what they do**: progress in the title bar, and a message when they finish or fail. They also no longer block the app for 20 seconds: ratings can be saved meanwhile.
+- **Batches with several seasons**: playing or marking an episode of season 2 counted as season 1. Each season now counts for its own entry, and a season that can't be told apart is not marked at all.
+- **Number ranges in a title** (`Show 6-17 - 03`) were read as the episode number, so all files looked like the same episode.
 - **Repeats in Discover**: the same undecided titles came back run after run. They now rest for 45 days after three showings.
 - **Scoring** squeezed every signal into percentiles, which hid the difference between the best match and the 300th best.
 - **Franchises**: sequels whose title starts differently (Zoku …) count as the same series again, so they no longer fill a list.
