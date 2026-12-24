@@ -159,9 +159,35 @@ Terminal Library and Discover can show catalog cover art via `textual-image`. Th
 
 ## Discover anime
 
-In the TUI, Discover starts with quick picks: **tonight** (short things you already own but haven't watched), **short binge** (13 episodes or fewer), **movie night**, **surprise me** and **80s & 90s**. The menu describes every mode in plain words and remembers the one you used last.
+Press `5` in the TUI. Discover opens with **For you**: rows of picks by theme ("Because you liked …", "You've read the manga", "Under the radar"), each with its synopsis, length, studio, how many people list it, and why it was picked. The menu also has one long list of best matches, quick picks (**tonight**, **short binge**, **movie night**, **surprise me**, **80s & 90s**) and every other mode in plain words.
+
+Press `/` and say what you want in plain words. Commas are optional, `→` finishes the word you are typing, and the line below shows what was understood:
+
+| Type | Get |
+| --- | --- |
+| `cozy, 90s, no mecha, under 13 eps` | Themes, decades, exclusions and length together. Every theme you type is required. |
+| `movie 8+`, `obscure ova` | Formats, a minimum score, how well known it should be. |
+| `1994`, `2005+`, `before 2000`, `1990-1995` | Years. |
+| `finished`, `ongoing` | Complete stories only, or ones still running. |
+| `like Hidamari Sketch` | Titles close to one you name. |
+
+Titles you leave undecided three times rest for 45 days, so `R` keeps bringing new ones. `[` and `]` walk through earlier lists.
+
+### What the picks are based on
+
+Without extra data, picks rest on tags, studios and average scores. Two additions make them much better, and neither tells anybody what you watch, because everyone downloads the same files:
+
+1. **Catalog details** (60 MB, fetched by `C` in the TUI or `animehound catalog update`; on its own: `animehound catalog details`): synopses, real popularity, staff, themes and "if you liked this" links between titles.
+2. **The fan model** (built on your machine in about 3 minutes from 0.8 GB of public lists): what people who like the same things as you also like, for anime and manga. Run `uv run scripts/build_fan_model.py` in the source folder.
+
+`animehound backtest` shows how well the result knows you: it hides each title you rated 8 or higher, together with its sequels, and reports where it lands among the whole catalog. [How the scoring was tuned and measured](TESTING.md#recommendation-quality)
+
+Titles the catalog flags as adult are included. Sexual content involving minors is never recommended, and there is no setting for that. [Everything that limits your results](LIMITS.md)
+
 
 ```sh
+animehound recommend "cozy, 90s, no mecha, under 13 eps"
+animehound recommend "like Hidamari Sketch" --count 25
 animehound recommend --mode shelves --count 60
 animehound recommend --mode time_machine --year-min 1994 --year-max 1994
 animehound recommend --mode more_like --like 42 --count 25 --seed 7
@@ -175,7 +201,7 @@ animehound ask "obscure psychological OVAs from the 1990s"
 | Modes | Use |
 | --- | --- |
 | `shelves` | Rows of picks instead of one list: "Because you liked …", "More from <studio>", themes you like, movie night, short binges, OVAs, acclaimed, under the radar, old-school, recent, long runs. Each run reshuffles which rows appear. The TUI's default mode. |
-| `seen_sweep` | The most watched anime you haven't marked yet, grouped by decade, one per franchise (its first well-known entry; titles the catalog flags as adult are included). Mark what you've already seen (`v`, or `r` then a digit to rate it too) so those titles stop coming back and your taste profile gets sharper. |
+| `seen_sweep` | The most watched anime you haven't marked yet, grouped by decade, one per franchise (its first well-known entry). Mark what you've already seen (`v`, or `r` then a digit to rate it too) so those titles stop coming back and your taste profile gets sharper. |
 | `time_machine` | The best unwatched anime of one year, ranked for you and grouped by season. Type a year in the box (TUI/GUI) or pass `--year-min`/`--year-max`. With no year, it picks a year you've barely explored. |
 | `taste_gaps` | Themes, studios, decades and formats that are much rarer in what you've seen or own than in what fans of your favourites like, each as an "Under-explored" row. |
 | `general` | Rank against your overall taste. |
@@ -186,22 +212,45 @@ animehound ask "obscure psychological OVAs from the 1990s"
 | `experimental`, `roulette`, `contrasting` | Explore unusual titles, randomize ordering, or lean away from familiar tastes. |
 | `rediscover`, `complete` | Surface owned unwatched titles or missing entries in familiar franchises. |
 
-Obscurity levels are `any`, `mainstream`, `less_mainstream`, `hidden_gems`, `obscure`, `deep_cuts`, and `extremely_obscure`. They target a relative popularity range in scoring. Popularity is estimated from offline data where online counts are absent. Use CLI filters for decades, year ranges, formats, minimum aggregate score, profiles, and inclusion of owned unwatched titles. By default, recommendations screen out titles such as watched, rated, rejected, and hidden-franchise entries. Diversity, set on the CLI from 0 to 1 or as a percentage in the GUI, reduces repetition from similar tags. Franchise deduplication also limits most runs to one installment per franchise.
+Obscurity levels are `any`, `mainstream`, `less_mainstream`, `hidden_gems`, `obscure`, `deep_cuts`, and `extremely_obscure`. They aim for about 600,000, 150,000, 30,000, 4,000, 800 and 100 people listing a title; until the catalog details are imported, popularity is estimated from how many databases know it. Use CLI filters for decades, year ranges, formats, minimum aggregate score, profiles, and inclusion of owned unwatched titles. By default, recommendations screen out titles such as watched, rated, rejected, and hidden-franchise entries. Diversity, set on the CLI from 0 to 1 or as a percentage in the GUI, reduces repetition from similar tags. Franchise deduplication also limits most runs to one installment per franchise.
 
 `--weight SIGNAL=VALUE` overrides a signal weight. Repeat it or the `--include-tag` and `--exclude-tag` filters to supply multiple values. Save and reuse recommendation settings with `--save-preset NAME` and `--preset NAME`.
 
-Open a result for its matching tags or related titles, source IDs, metadata confidence, and possible mismatches. Match scores are heuristic. A run can return fewer results when filters or deduplication narrow the candidate pool. `profiles --refresh` groups positive training examples into named taste clusters when enough signals exist. Reuse profile IDs with `recommend --profile ID`. Rating, favorites, and feedback refine the taste model.
+Open a result for its matching tags or related titles, source IDs, metadata confidence, and possible mismatches. "Fit" is a heuristic score, not a probability. A run can return fewer results when filters or deduplication narrow the candidate pool. `profiles --refresh` groups positive training examples into named taste clusters when enough signals exist. Reuse profile IDs with `recommend --profile ID`. Rating, favorites, and feedback refine the taste model.
 
-Runs and review decisions persist. The TUI opens the latest session. The GUI can select earlier sessions, filter to unreviewed titles, and name runs. The CLI accepts `recommend --name` and can export a specific run. Use the review undo shortcut for the latest decision in that run.
+Runs and review decisions persist. The TUI opens the latest list; `[` goes back to earlier ones. The GUI can select earlier sessions, filter to unreviewed titles, and name runs. The CLI accepts `recommend --name` and can export a specific run. Use the review undo shortcut for the latest decision in that run.
 
-> **TUI Discover (rapid review)** `enter`/`R` run · `y` accept · `n` reject · `w` watchlist · `s` skip · `h` hide franchise
-> `m` more like this · `l` less like this · `x` not anime · `v` already watched · `r` + digit seen it and rate (1-9, 0 = 10) · `o` open MyAnimeList page · `D` download · `u` undo
+> **TUI Discover** `y` want to watch · `n` not interested · `v` know it · `r` + digit know it and rate it (1-9, 0 = 10) · `m` / `l` more / less like this · `D` download · `/` filter · `R` new picks · `F` new picks without anything from the last list · `[` / `]` earlier / later lists
+> `u` undo · `s` skip · `h` hide the franchise · `x` not anime · `o` web page · `space` select several · `w` watchlist (same as `y`)
 
 > **GUI Recommendations** Rapid review: Y accept · N reject · W watchlist · S skip · H hide franchise · M more like this · L less like this · X not anime · V already watched · O open page · ctrl+Z undo. Scores are heuristic, not probabilities.
 
 Run `animehound embed` with `[ai] enabled = true` and a configured embedding-capable endpoint to build catalog text embeddings for semantic similarity.
 
 `ask` works with a rule-based parser. With `[ai] enabled = true` and an OpenAI-compatible endpoint, it can also ask a model to interpret the query. Suggestions are grounded in catalog IDs and known tags before the local recommender runs. Use `--no-llm` to keep parsing local. The default endpoint is `http://127.0.0.1:11434/v1`. See [provider and endpoint disclosures](SOURCES.md#what-leaves-the-machine).
+
+## Manga mode
+
+Press `M` in the TUI (and `M` again to go back). Manga mode has its own catalog and reading list in a separate database, with the same Discover, filter box, ratings and covers.
+
+1. `C` downloads the catalog from [MangaBaka](https://mangabaka.org) (about 200 MB; 78,000 series after leaving out novels, works rated pornographic, sexual works about children, and titles hardly anybody has rated). Press it again whenever you want newer titles.
+2. `I` imports a Mihon, Tachiyomi or Suwayomi backup (`.tachibk`, in Mihon: *Settings → Data and storage → Create backup*). The file is only read. Series count as finished, in progress or paused by comparing what you read with the catalog's chapter count. Import a newer backup at any time; ratings and anything you marked yourself stay.
+
+Picks follow what you read: a long series read to the end counts as a favourite even without a rating. With an empty reading list they follow your anime taste instead. The two media also help each other:
+
+- **Continue after the anime** (manga): "You rated the anime 9/10; season 1 stops at chapter 63 of 161, so continue from 64."
+- **You've read the manga** (anime): anime made from manga on your reading list.
+
+The filter box knows manga lengths and formats: `horror, under 50 chapters`, `one-shot 8+`, `like Berserk, no fantasy`. The reading list (`2`) sorts by recently read, most read, or most left to read. Korean and Chinese comics follow the same `include_korean` and `include_donghua` settings as anime.
+
+```sh
+animehound manga update
+animehound manga import ~/backup.tachibk
+animehound --manga recommend "psychological, finished, no romance"
+animehound --manga library --sort left
+```
+
+Manga mode recommends and keeps track; it does not download or organize manga files. The desktop app has no manga mode yet.
 
 ## Search and download
 
@@ -228,6 +277,6 @@ Turn him off with `show_mascot = false`, keep him but silence the remarks with `
 
 ## Providers, privacy, and troubleshooting
 
-The offline catalog is the basis for scanning and recommendations. `animehound enrich --relevant` fetches optional metadata for library titles, rated titles, and recent recommendation candidates. Enrichment never crawls the full catalog because AniList forbids mass collection. `[providers] offline_only = true` disables live provider lookups. Artwork fetching and the optional AI endpoint have independent settings. To seed an offline installation from a local download, run `animehound catalog update --file /path/to/anime-offline-database-minified.json` before setup or scanning. [Sources and privacy](SOURCES.md)
+The offline catalog is the basis for scanning and recommendations. Update it with `C` in the TUI or `animehound catalog update`: new seasons only appear after an update. `animehound enrich --relevant` fetches optional metadata for library titles, rated titles, and recent recommendation candidates. Enrichment never crawls the full catalog because AniList forbids mass collection. `[providers] offline_only = true` disables live provider lookups. Artwork fetching and the optional AI endpoint have independent settings. To seed an offline installation from a local download, run `animehound catalog update --file /path/to/anime-offline-database-minified.json` before setup or scanning. [Sources and privacy](SOURCES.md)
 
 Run `animehound doctor` to check active config and database paths, catalog state, root availability, configured torrent clients, ffprobe, mpv, display, mounts, and any recorded journal recovery. Use `torrents sync` to check actual client connectivity. For stale classifications, check the selected root kind, review overrides, and run `scan --force`. Run `animehound -v recommend` to include mismatch explanations in CLI output. See the log path in the [README](README.md#paths-and-optional-credentials).

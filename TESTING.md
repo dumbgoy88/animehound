@@ -23,6 +23,8 @@ The default suite passes 134 tests. Pytest deselects tests marked `network` by d
 | `test_providers.py` | Request cache and offline behavior, retries and health, metadata precedence, negative caching, bounded enrichment, normalized search, batching, and cancellation. |
 | `test_providers_keys.py` | Keyed MAL and TMDB behavior, authentication, caching, credential redaction, metadata precedence, and TMDB match confidence and evidence. |
 | `test_recommend.py` | Grounded results, seeded ordering, exclusions, diversity by franchise, explanations, negative feedback, modes, profiles, and persisted review with undo. |
+| `test_recommend_quality.py` | Fan model scoring and explanations, fallbacks without it, resting titles, the backtest, catalog details import, franchise grouping, plain-word requests, and the exclusion of sexual content involving minors in every mode. |
+| `test_manga.py`, `test_tui_manga.py` | MangaBaka import and re-import, backup parsing and matching, links between manga and anime, and manga mode in the TUI from an empty install. |
 | `test_scan_classify.py` | Read-only and incremental scanning, classifications, overrides, exclusion rules, disconnected and nested roots, mixed torrents, and cancellation. |
 | `test_torrent_clients.py` | Mocked qBittorrent, Transmission, Deluge, and rTorrent protocol handling, authentication and errors, torrent and file lists, and action requests. |
 
@@ -42,6 +44,20 @@ Run the desktop smoke test with `QT_QPA_PLATFORM=offscreen uv run pytest -q test
 - Torrent metadata tests check unsafe path components. Export tests exercise HTML escaping and reject XML doctypes, and archive tests verify that credentials stay out of backups.
 
 Run destructive filesystem tests only inside temporary directories created for the test. The autouse fixture also points `ANIMEHOUND_HOME` at a fresh temporary tree for every test. Keep real media, settings, and torrent clients out of test fixtures.
+
+## Recommendation quality
+
+The scoring weights were tuned offline on public MyAnimeList lists, not by feel. From 354,000 people whose lists were not used to train the fan model, the 600 closest to one niche viewer's taste were picked. For each, a fifth of the titles they like was hidden, with everything related to them, and the whole catalog (33,390 candidates) ranked from the rest. The weights were chosen on 300 of these people and checked on the other 300. Hidden titles count more the less known they are.
+
+| Hidden favourites found, 300 people not used for tuning | top 20 | top 50 | top 100 | median place |
+| --- | --- | --- | --- | --- |
+| Previous scoring: tags, studios and scores | 5.9% | 12.3% | 20.9% | 297 |
+| With catalog details | 9.3% | 18.7% | 27.7% | 208 |
+| With catalog details and the fan model | 13.4% | 23.5% | 35.7% | 135 |
+
+Tried and dropped because they did not help: similarity of synopses (TF-IDF with SVD), and mixing a reader's manga taste into anime picks or the other way round.
+
+`animehound backtest` runs the same kind of test on your own ratings, `animehound --manga backtest` on your reading.
 
 ## Benchmark
 

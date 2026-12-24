@@ -6,6 +6,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Added
 
+- **Manga mode** (`M` in the TUI, `animehound --manga`): recommendations and a reading list for manga with a catalog of 78,000 series from MangaBaka. Imports your history from a Mihon, Tachiyomi or Suwayomi backup, tells you which chapter to continue from after an anime, and shows anime made from manga you've read.
+- **Recommendations learned from other fans.** An optional model built from public lists knows what people with your taste like (`scripts/build_fan_model.py`), and `animehound catalog update` now also brings synopses, real popularity, staff and fan recommendations. On people not used for tuning, twice as many hidden favourites come back in the top 50 (23.5% instead of 12.3%). `animehound backtest` measures it on your own ratings.
+- **Filter Discover in plain words** (`/`): `cozy, 90s, no mecha, under 13 eps`, `movie 8+`, `like Hidamari Sketch`, with word completion and a line that says what was understood. Also in the desktop app and `animehound recommend "…"`.
+- **Discover, redesigned**: your decisions, the year, type, length and fit are always in view, shelf names are rows of their own, and synopsis, length, studio and popularity sit next to the cover. `[` and `]` return to earlier lists.
+
 - **Megawan**, the resident archivist: an original bespectacled dog-boy mascot with a mood for every app state (scanning, new finds, no results, errors, offline drives, backlog, organizing done, favourites, sleepy at night…). Kitty shows real artwork, other terminals a half-block sprite, text-only mode a tiny emote. Occasional one-line remarks only quote real numbers. Toggles: `show_mascot`, `mascot_dialogue`, `reduced_motion` (GUI Settings, or `ctrl+p` in the TUI).
 - **Kawaii theme** for the TUI and the desktop app (midnight pastel palette, hand-drawn navigation icons), and a decluttered Home tab: stat stickers, continue watching, last scan, activity log; quick-start hints only when the library is empty.
 - **Command palette** (`ctrl+p`) in the TUI listing every tab and global action.
@@ -21,8 +26,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 - **The anime catalog was frozen at July 2026.** The database it came from was archived; updates now come from its maintained continuation.
 - **Updating the catalog** took many minutes because the search index was rewritten one title at a time (now under a minute).
-- **Franchises**: sequels whose title starts differently (Zoku …) count as the same series again.
+- **Repeats in Discover**: the same undecided titles came back run after run. They now rest for 45 days after three showings.
+- **Scoring** squeezed every signal into percentiles, which hid the difference between the best match and the 300th best.
+- **Franchises**: sequels whose title starts differently (Zoku …) count as the same series again, so they no longer fill a list.
 - **Library** "size on disk" sorted by title.
+- **Safety**: sexual content involving minors is excluded from every recommendation mode.
 - **Data integrity:** a write made on a database connection shared between the TUI and one of its workers (e.g. rating a show while a plan applies) silently joined the worker's open transaction and was lost if that transaction rolled back. Statements and transactions on a shared connection are now serialized, and the TUI's apply and Discover workers use their own connections.
 - **Crash recovery** now runs under the apply lock, so it can never mistake a plan that starts applying at that moment for an interrupted one, and background workers never run it.
 - **Terminal escape injection:** Rich and Textual only strip a few control characters, so a file, torrent or bot name containing ESC/C1 sequences reached the terminal (OSC 52 clipboard writes, window titles, Kitty graphics commands). They are stripped from everything the TUI and CLI show. Destination names also drop C1 controls and bidi overrides.

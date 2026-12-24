@@ -24,7 +24,8 @@ and recommends what to watch next, explaining why.</p>
 | 🔎 **Knows anime when it sees it** | Parses messy fansub and scene names (`[Group] Show - 01v2 [1080p]`, `Show.S01E04.1080p.CR.WEB-DL.JPN`, `Show 2006+2009+Movie`), matches them against the [anime-offline-database](https://github.com/cedya77/anime-offline-database), and separates anime from live action, Western cartoons, games and music, with confidence scores and reasons. |
 | 🗂️ **Organizes without fear** | Every plan is a dry run first. Hardlinks by default (zero extra space, torrents keep seeding), then reflinks, then copies only with approval. Every operation is journaled, never overwrites, and can be rolled back. |
 | 🧲 **Torrent-client aware** | Reads (never writes) qBittorrent, Transmission, Deluge and rTorrent so it knows what is still seeding. |
-| 💞 **Recommendations that explain themselves** | Taste profiles from your ratings, tags and feedback; 14 discovery modes (hidden gems, deep cuts, retro, mood, staff, "more like this"…); diversity and franchise de-duplication; *fresh runs* that never repeat the last list. |
+| 💞 **Recommendations that explain themselves** | What fans of your favourites like (learned from public lists, computed on your machine), plus your ratings, tags and feedback. Ask in plain words (`cozy, 90s, no mecha`), get synopses and reasons, and titles you keep skipping step aside. |
+| 📚 **Manga mode** | The same picks for manga from your Mihon backup, and the chapter to continue from when the anime stops. |
 | 🖼️ **Pretty everywhere** | A Textual TUI with real cover art in Kitty (Sixel and half-block fallbacks), a PySide6 desktop app, and a scriptable CLI. |
 | 📥 **Grab what you pick** | Search nyaa.si or XDCC indexes for a recommendation and hand it to your torrent client, only when you choose to. |
 | 🔒 **Private by default** | Your library, paths and ratings stay on your machine. Online metadata lookups are optional and send only normalized titles. |
@@ -47,6 +48,10 @@ Compare [Home without Megawan](docs/screenshots/tui-home-120x36-off.png) or see 
 
 To try the fixture library in a temporary directory, run
 `demo=$(uv run scripts/demo_home.py) && ANIMEHOUND_HOME="$demo" uv run animehound-tui` from this checkout.
+
+![Manga mode: picks from your reading history, and the chapter to continue from after an anime](docs/screenshots/tui-manga.png)
+
+Press **M** for manga mode: the same recommendations for manga, from your Mihon backup.
 
 <table>
 <tr><td><img src="docs/screenshots/tui-library.png" alt="Library in the TUI with cover art and rating meters"></td>
@@ -110,7 +115,8 @@ Run `animehound COMMAND --help` for flags. With no command, `animehound` opens t
 | --- | --- |
 | `doctor` | Check the runtime, catalog, roots, paths, tools, and display. |
 | `setup` | Run interactive first-time configuration and an initial scan. |
-| `catalog update\|info\|search` | Import the offline catalog, inspect its state, or search titles. |
+| `catalog update\|details\|info\|search` | Update the anime catalog and its details (synopses, popularity, staff, fan recommendations), inspect their state, or search titles. |
+| `manga update\|import\|info` | Get the manga catalog, import a Mihon / Tachiyomi / Suwayomi backup, or show the state. `animehound --manga COMMAND` runs `recommend`, `library`, `rate`, `tags`, `profiles` or `backtest` on manga. |
 | `limits [off\|on NAME]` | List everything that can leave results out, and switch it off or on. |
 | `roots list\|add\|remove` | Manage indexed directories and their kinds. |
 | `scan` | Register optional paths and scan them, or scan configured roots. |
@@ -121,7 +127,8 @@ Run `animehound COMMAND --help` for flags. With no command, `animehound` opens t
 | `duplicates` | Report duplicate releases, hardlinks, and optional byte-level duplicate candidates. |
 | `library` | List library entries with search, status, ownership, and sort options. |
 | `rate` | Set ratings, watch status, favorites, personal tags, or feedback. |
-| `recommend` | Generate and save recommendations with match explanations, tag filters, and weight presets. |
+| `recommend ["cozy, 90s, no mecha"]` | Generate and save recommendations from plain words, modes, tag filters, and weight presets. |
+| `backtest` | Measure how well the recommendations know you by hiding titles you love. |
 | `collections [NAME]` | List smart collections or show the titles in a named collection. |
 | `rules list\|add\|remove` | Manage permanent classification rules. |
 | `tags list\|add\|rename\|merge\|delete\|weight\|group\|starter` | Manage personal tags, weights, and groups or install starter tags. |

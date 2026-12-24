@@ -8,6 +8,18 @@ The importer downloads the minified release JSON from GitHub or reads a local co
 
 Recognized IDs include AniDB, AniList, Anime-Planet, AnimeCountdown, Anime News Network (ANN), aniSearch, Kitsu, LiveChart, MyAnimeList, SIMKL, and Notify. AniDB, Anime-Planet, and ANN IDs come from this catalog without direct API calls. AniDB's HTTP API requires client registration and can ban aggressive traffic. Anime-Planet has no suitable open API for this use. ANN offers a limited XML encyclopedia API with attribution and request limits, and AnimeHound has no direct ANN integration. Wikidata is a roadmap idea. [AniDB HTTP API](https://wiki.anidb.net/w/HTTP_API_Definition) · [ANN Encyclopedia API](https://www.animenewsnetwork.com/encyclopedia/api.php)
 
+## Datasets
+
+All of these are public files that are the same for everybody, so downloading them says nothing about your library. They are for personal, non-commercial use.
+
+| Dataset | Used for | License |
+| --- | --- | --- |
+| [Anime Dataset 2025](https://www.kaggle.com/datasets/neelagiriaditya/anime-dataset-jan-1917-to-oct-2025) by Aditya Ratan, collected from MyAnimeList | Synopses, member counts, themes, staff and fan recommendations (`catalog/details.py`). The files with user profiles, ratings and favourites are not downloaded. | CC BY-NC-SA 4.0 |
+| [Largest MyAnimeList User Dataset You'll Ever Find](https://www.kaggle.com/datasets/dousitekounarundarou/largest-myanimelist-user-dataset-youll-ever-find) | Input of `scripts/build_fan_model.py`. Only user, title, status and score are read; user names become salted hashes in memory and are never stored, and the profile file is not touched. The result holds title-to-title weights only. | CC BY-NC-SA 4.0 |
+| [MangaBaka](https://mangabaka.org) database, merging AniList, Anime-Planet, Kitsu, MangaUpdates, MyAnimeList and Shikimori | The manga catalog (`manga/catalog.py`). | CC BY-NC-SA 4.0 for MangaBaka's own data; each source's terms for the rest |
+
+The fan model uses EASE: H. Steck, *Embarrassingly Shallow Autoencoders for Sparse Data*, WWW 2019. [Paper](https://arxiv.org/abs/1905.03375)
+
 ## Online metadata
 
 | Provider | Role |
@@ -27,6 +39,8 @@ AniList forbids mass collection. `animehound enrich --relevant` targets library 
 | Destination | Data sent when that feature runs |
 | --- | --- |
 | GitHub release hosting | A request for the public offline catalog download. |
+| Kaggle (and its Google storage) | Requests for the public dataset files above. |
+| MangaBaka | Requests for the public manga catalog download, and for cover images of the manga you look at. |
 | AniList | AniList anime IDs for metadata, or a normalized title for manual search, in GraphQL variables. |
 | Jikan | MAL anime IDs for details and recommendations. |
 | Kitsu | Kitsu anime IDs for details. |
@@ -37,7 +51,7 @@ AniList forbids mass collection. `animehound enrich --relevant` targets library 
 | OpenAI-compatible AI endpoint | The query text and parser prompt for AI-assisted `ask`, plus an optional bearer key. When `animehound embed` runs with `ai.enabled`, it sends catalog text such as titles, tags, synopses, and related titles. |
 | Browser link destinations | Provider page URLs opened at the user's request, such as a MAL title page. |
 
-Public metadata lookups send identifiers and search terms. Media files, ratings, and tags are stored locally by AnimeHound. Rules-based `ask`, scans against an existing catalog, and recommendation scoring can run locally. Set `[providers] offline_only = true` to disable provider networking, and control artwork, AI, torrent endpoints, and the initial catalog download independently.
+Public metadata lookups send identifiers and search terms. Media files, ratings, tags, your reading list and imported Mihon backups are stored locally by AnimeHound and never sent. Rules-based `ask`, scans against an existing catalog, and recommendation scoring can run locally. Set `[providers] offline_only = true` to disable provider networking, and control artwork, AI, torrent endpoints, and the initial catalog download independently.
 
 ## Cover artwork
 

@@ -9,7 +9,8 @@
 | Organization | Saved dry-run plans, templates including Jellyfin, Plex, and Kodi episode naming, file capability checks, manual approval, journaled filesystem operations, crash recovery, and verified rollback. |
 | Torrent clients | Snapshot adapters, file ownership and path mappings, and explicit relocation with polling, recheck, and file verification. |
 | Interfaces | CLI setup and management commands, Textual TUI with terminal covers, and 17 Qt pages with a first-run Setup Wizard. The GUI and TUI share a hardened cover cache. |
-| Discovery | Hybrid recommendations, modes and tag filters, signal weight presets, taste profiles and clusters, saved runs and rapid review, grounded natural-language queries, and CLI embedding generation. |
+| Discovery | Hybrid recommendations with an optional fan model, plain-word filters, shelves and other modes, resting of ignored titles, signal weight presets, taste profiles and clusters, saved runs and rapid review, a backtest on your own ratings, grounded natural-language queries, and CLI embedding generation. |
+| Manga | Separate catalog and reading list, Mihon backup import, recommendations, and links to anime, in the TUI and CLI. |
 | Collection management | Ratings, favorites, watch status, tag management, smart collections, release counts that exclude organized library copies, missing-episode and franchise reports, duplicate comparisons, exports, explicit media probing, and playback. |
 | Automation and portability | Optional watcher and daily scan units, enabled-rule organization, watch-list interchange, and backup archives excluding secrets. |
 
